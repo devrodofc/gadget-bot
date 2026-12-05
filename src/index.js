@@ -3,9 +3,11 @@ import { commands } from './commands/registry.js';
 import { readConfig } from './config/env.js';
 import { openDatabase } from './database/connection.js';
 import { handleInteraction } from './interactions/handle-interaction.js';
+import { createParticipationHandler } from './interactions/team-participation.js';
 import { createTeamPanelService } from './modules/teams/panel.js';
 import { createTeamCreationService } from './modules/teams/creation.js';
 import { createTeamQueries } from './modules/teams/queries.js';
+import { createTeamParticipation } from './modules/teams/participation.js';
 import { createAuditService } from './services/audit.js';
 import { logger } from './services/logger.js';
 
@@ -58,6 +60,8 @@ async function start() {
       rest: client.rest, writer: publisher, guildId, botUserId: () => client.user?.id, recruitmentRoleIds,
     });
     const teamQueries = createTeamQueries(database, { rest: client.rest, guildId });
+    const participation = createTeamParticipation(database, { writer: publisher, guildId });
+    const handleParticipation = createParticipationHandler({ participation, teamQueries, recordAudit });
     logger.info('Banco SQLite inicializado. Conectando ao Discord.');
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
@@ -75,7 +79,7 @@ async function start() {
     });
     client.on(Events.InteractionCreate, (interaction) => {
       if (stopping) return;
-      const task = handleInteraction(interaction, guildId, commands, recordAudit, { adminUserIds, teamPanel, teamCreation, teamQueries })
+      const task = handleInteraction(interaction, guildId, commands, recordAudit, { adminUserIds, teamPanel, teamCreation, teamQueries, handleParticipation })
         .catch(() => logger.error('Falha operacional ao tratar uma interação.'))
         .finally(() => pending.delete(task));
       pending.add(task);

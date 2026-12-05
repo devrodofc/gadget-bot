@@ -76,6 +76,40 @@ Se o Discord ficar sem confirmar uma criação, o bot mantém uma reserva em `te
 
 Para validar, abra **Minha equipe** com uma conta participante e outra sem equipe. Confirme que o líder tem coroa, a contagem bate com os integrantes e os canais abrem pelo link. Depois, abra **Buscar equipes** com mais de cinco equipes ativas no servidor de testes, use **Próxima** e **Anterior**, e confira os limites da navegação, os estados de recrutamento e a ausência dos canais privados. Com o canal de auditoria configurado, confira os registros das consultas e da paginação.
 
+## Participação e cooldown
+
+- **Buscar equipes** permite entrada voluntária em equipes ativas, abertas e com vaga. O bot verifica novamente a capacidade, o vínculo, o cooldown e as operações pendentes a cada clique. Vagas reservadas aparecem como indisponíveis enquanto a ocupação mostra apenas os integrantes confirmados.
+- Em **Minha equipe**, integrantes comuns podem confirmar ou cancelar a saída em privado. A confirmação vale cinco minutos, é vinculada à conta que abriu a mensagem e perde a validade ao ser usada, cancelada, substituída ou quando o bot reinicia. O líder precisa aguardar as funções de transferência de liderança e exclusão.
+- Depois que o Discord confirma a retirada do cargo, o SQLite remove o vínculo e inicia o cooldown na mesma transação. A duração é de 24 horas corridas em UTC, com o término exibido no horário de Brasília. A restrição se aplica exclusivamente à entrada voluntária. Criar uma equipe, buscar equipes e abrir **Minha equipe** continuam disponíveis.
+
+O bot usa o cargo existente da equipe para conceder e revogar o acesso. Essas duas operações usam a permissão **Gerenciar cargos** e a hierarquia já exigidas na criação. A auditoria registra entradas, saídas, cooldowns, tentativas bloqueadas e falhas. [Operações de cargos de integrantes](https://docs.discord.com/developers/resources/guild#add-guild-member-role)
+
+### Migração 005 e recuperação
+
+`005_team_participation.sql` cria `team_cooldowns` e `team_participation_operations`. A reserva abrange servidor, conta, equipe e cargo. Uma resposta incerta do Discord ou uma falha ao concluir no SQLite preserva a operação para revisão. Um desligamento abrupto pode deixar a operação em `applying`. A vaga de uma entrada pendente continua reservada até a reconciliação. Nenhuma transação SQLite fica aberta durante a chamada ao Discord.
+
+1. Pare todas as instâncias do bot e faça um backup. Consulte `team_participation_operations` pelo ID da operação. Anote `guild_id`, `user_id`, `team_id`, `role_id`, `kind`, `state` e `discord_confirmed_at`, quando preenchido. No Discord, o motivo da operação contém `GADGET participação <ID da operação>`.
+2. Confira o vínculo atual em `team_members` e o cargo real do usuário no servidor de testes. Para reverter uma entrada ainda sem vínculo, confirme a ausência do cargo registrado ou retire apenas esse cargo se a operação o tiver atribuído. Para reverter uma saída cujo vínculo ainda consta no SQLite, confirme que o usuário ainda possui o cargo registrado ou restaure apenas esse cargo. A reversão da saída conserva o vínculo e não inicia cooldown. Se os IDs ou o estado divergirem, mantenha a reserva para investigação.
+3. Depois de verificar a correspondência entre cargo e vínculo, libere somente a reserva reconciliada. Com o bot ainda parado e a partir da raiz do projeto, use os IDs verificados no comando abaixo. O histórico em `audit_logs` permanece disponível.
+
+```bash
+node --input-type=module -e '
+  import { DatabaseSync } from "node:sqlite";
+  using db = new DatabaseSync("data/gadget.sqlite", { enableForeignKeyConstraints: true });
+  const [guildId, userId, operationId] = process.argv.slice(1);
+  const result = db.prepare("DELETE FROM team_participation_operations WHERE guild_id = ? AND user_id = ? AND id = ? AND state IN (?, ?)")
+    .run(guildId, userId, operationId, "applying", "needs_review");
+  console.log(`Reservas liberadas: ${result.changes}`);
+' ID_DO_SERVIDOR ID_DO_USUARIO ID_DA_OPERACAO
+```
+
+### Validar participação no Discord
+
+1. Reinicie o bot com `npm start` para aplicar a migração. Use o painel existente no servidor de testes.
+2. Com uma conta sem equipe, abra **Buscar equipes** e confira os estados de equipe aberta, fechada e lotada. Entre em uma equipe aberta com vaga e confira o cargo, os links dos canais privados, a ocupação e a auditoria.
+3. Em **Minha equipe**, abra a confirmação e cancele. Depois confirme uma nova saída e verifique a retirada do cargo, a nova ocupação e os eventos de saída e cooldown.
+4. Tente entrar em outra equipe com a conta que saiu. Confira o motivo, o término em Brasília e o tempo restante antes e depois de reiniciar. Use uma conta de líder para confirmar que a saída direta fica indisponível.
+
 ## Criação de equipes
 
 **Criar equipe** abre um formulário nativo com nome e recrutamento obrigatórios e descrição opcional. O nome aceita de 3 a 50 caracteres com letras, números, espaços, hífens e sublinhados. Para comparar nomes, o bot ignora caixa, aplica normalização Unicode e reduz espaços consecutivos a um. A descrição aceita até 500 caracteres. **Procurando integrantes** aparece quando existem cargos elegíveis na lista configurada. Esses cargos são preferências de recrutamento e aparecem na confirmação com notificações desativadas. [Componentes de formulário do Discord](https://docs.discord.com/developers/components/reference#string-select)

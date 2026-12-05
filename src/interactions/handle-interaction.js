@@ -5,17 +5,15 @@ import { panelActions } from '../modules/teams/panel-actions.js';
 import { logger } from '../services/logger.js';
 import { teamFormId } from '../modules/teams/creation-rules.js';
 import { handleTeamCreation } from './create-team.js';
-import { isSnowflake } from '../config/env.js';
 import { myTeamMessage, teamDirectoryMessage, teamPagePrefix } from '../templates/team-queries.js';
+import { participationPrefix } from '../modules/teams/participation.js';
+import { isPrivateTeamMessage } from './team-participation.js';
 
 async function navigateTeams(interaction, teamQueries, recordAudit) {
   const [owner, value, extra] = interaction.customId.slice(teamPagePrefix.length).split(':');
   const page = Number(value);
-  const source = interaction.message;
-  const botId = interaction.client?.user?.id;
-  const allowed = extra === undefined && isSnowflake(owner) && owner === interaction.user?.id &&
-    /^\d+$/.test(value ?? '') && Number.isSafeInteger(page) && isSnowflake(botId) && source?.author?.id === botId &&
-    isSnowflake(interaction.channelId) && source.channelId === interaction.channelId && source.flags?.has(MessageFlags.Ephemeral);
+  const allowed = extra === undefined && /^\d+$/.test(value ?? '') && Number.isSafeInteger(page) &&
+    isPrivateTeamMessage(interaction, owner);
 
   let result = allowed ? 'failure' : 'denied';
   try {
@@ -23,7 +21,7 @@ async function navigateTeams(interaction, teamQueries, recordAudit) {
       await interaction.reply({ content: 'Esta navegação não está disponível para você.', flags: MessageFlags.Ephemeral });
     } else {
       await interaction.deferUpdate();
-      const directory = await teamQueries.browse(page);
+      const directory = await teamQueries.browse(page, owner);
       await interaction.editReply(teamDirectoryMessage(directory, owner));
       result = 'success';
     }
@@ -57,6 +55,10 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
   let commandPath;
   let button;
   if (isButton) {
+    if (interaction.customId.startsWith(participationPrefix)) {
+      await context.handleParticipation(interaction);
+      return;
+    }
     if (interaction.customId.startsWith(teamPagePrefix)) {
       await navigateTeams(interaction, context.teamQueries, recordAudit);
       return;
@@ -98,8 +100,8 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const userId = interaction.user.id;
         const response = interaction.customId === 'teams:mine'
-          ? myTeamMessage(await context.teamQueries.mine(userId))
-          : teamDirectoryMessage(await context.teamQueries.browse(), userId);
+          ? myTeamMessage(await context.teamQueries.mine(userId), userId)
+          : teamDirectoryMessage(await context.teamQueries.browse(0, userId), userId);
         await interaction.editReply(response);
       }
       result = 'success';

@@ -6,6 +6,7 @@ export function teamCreationStore(database) {
     WHERE team_members.guild_id = ? AND team_members.user_id = ?
   `);
   const existingName = database.prepare('SELECT 1 FROM teams WHERE guild_id = ? AND normalized_name = ?');
+  const participation = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND user_id = ?');
   const insert = database.prepare(`
     INSERT INTO teams (id, guild_id, name, normalized_name, description, leader_id, recruitment,
       state, creation_stage, created_at, updated_at)
@@ -22,6 +23,7 @@ export function teamCreationStore(database) {
   const remove = database.prepare("DELETE FROM teams WHERE id = ? AND state = 'creating'");
 
   function conflict(guildId, leaderId, normalizedName) {
+    if (participation.get(guildId, leaderId)) return 'participation_pending';
     const member = membership.get(guildId, leaderId);
     if (member) return member.state === 'active' ? 'already_member' : 'creation_pending';
     if (existingName.get(guildId, normalizedName)) return 'duplicate_name';

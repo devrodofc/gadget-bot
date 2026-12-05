@@ -4,6 +4,8 @@ import { commandEntries } from '../commands/command-paths.js';
 import { isSnowflake } from '../config/env.js';
 import { creationMessages, normalizeTeamName, recruitmentLabels, teamChannels } from '../modules/teams/creation-rules.js';
 import { panelActions } from '../modules/teams/panel-actions.js';
+import { cooldownLabels } from '../modules/teams/cooldowns.js';
+import { isTeamId, participationMessages } from '../modules/teams/participation.js';
 import { auditLogMessage } from '../templates/audit-log.js';
 import { logger } from './logger.js';
 
@@ -24,9 +26,32 @@ const reasons = {
 const uuidPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const creationStages = new Set(['reserved', 'role', 'category', ...teamChannels.map(({ purpose }) => purpose), 'assign_role', 'finalize']);
 
+function participationMetadata({ action, origin, result, metadata }) {
+  if (origin !== 'button' || !metadata) return;
+  const { reason, name, occupied, capacity, operationId, cooldown } = metadata;
+  if (action === 'team.cooldown') {
+    if (result !== 'success' || !cooldown || !Object.hasOwn(cooldownLabels, cooldown.reason)) return;
+    const { started_at, expires_at } = cooldown;
+    if (![started_at, expires_at].every((date) => typeof date === 'string' &&
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(date) && Number.isFinite(Date.parse(date)))) return;
+    return { cooldown: { started_at, expires_at, reason: cooldown.reason } };
+  }
+  if (result === 'success') {
+    if (typeof name !== 'string' || normalizeTeamName(name)?.name !== name ||
+        !Number.isSafeInteger(occupied) || occupied < 1 || !Number.isSafeInteger(capacity) || capacity < 1) return;
+    return { name, occupied, capacity, ...(isTeamId(operationId) ? { operationId } : {}) };
+  }
+  if (['denied', 'failure'].includes(result) && Object.hasOwn(participationMessages, reason)) {
+    return { reason, ...(isTeamId(operationId) ? { operationId } : {}) };
+  }
+}
+
 export function createAuditService(database, { rest, guildId, logChannelId, commands }) {
   const commandNames = new Set(commands.flatMap((command) => commandEntries(command).map(({ path }) => path)));
   const actions = new Map([
+    ['team.join', participationMetadata],
+    ['team.leave', participationMetadata],
+    ['team.cooldown', participationMetadata],
     ['command.execute', (event) => {
       const { command, outcome } = event.metadata ?? {};
       if (event.origin !== 'slash_command' || !commandNames.has(command)) return;

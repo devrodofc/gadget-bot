@@ -38,6 +38,7 @@ export const creationMessages = {
   invalid_recruitment: 'Selecione Aberto ou Fechado para o recrutamento.',
   invalid_roles: 'Um dos cargos selecionados não está disponível. Abra o formulário novamente.',
   already_member: 'Você já participa de uma equipe.',
+  participation_pending: 'Existe uma operação de participação pendente para sua conta. Aguarde ou fale com a administração.',
   creation_pending: 'Já existe uma criação pendente para sua conta. Aguarde a conclusão ou fale com a administração.',
   duplicate_name: 'Já existe uma equipe com esse nome ou uma criação pendente. Escolha outro nome.',
   bot_permissions: 'O bot não tem as permissões ou a posição de cargo necessárias. Avise a administração.',

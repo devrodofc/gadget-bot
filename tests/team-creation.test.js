@@ -9,6 +9,7 @@ import { readConfig } from '../src/config/env.js';
 import { openDatabase } from '../src/database/connection.js';
 import { handleInteraction } from '../src/interactions/handle-interaction.js';
 import { createTeamCreationService } from '../src/modules/teams/creation.js';
+import { createTeamCooldowns } from '../src/modules/teams/cooldowns.js';
 import { teamCategoryName, teamFormId, validateDraft } from '../src/modules/teams/creation-rules.js';
 import { createAuditService } from '../src/services/audit.js';
 
@@ -150,6 +151,16 @@ test('abre modal nativo com nome e recrutamento obrigatórios e somente os cargo
   assert.equal(showModal.mock.calls[1].arguments[0].toJSON().components.length, 3);
   assert.equal(rest.get.mock.callCount(), 1);
   assert.equal((await withoutRoles.create(guildId, leaderId, { ...text, roleIds: [] })).result, 'success');
+});
+
+test('o cooldown de entrada voluntária não impede criar uma equipe', async (t) => {
+  using database = openDatabase(':memory:');
+  const cooldowns = createTeamCooldowns(database);
+  const restriction = cooldowns.apply(guildId, leaderId, 'voluntary_leave');
+  const { service } = fixture(t, database);
+  const result = await service.create(guildId, leaderId, text);
+  assert.equal(result.result, 'success');
+  assert.deepEqual({ ...cooldowns.active(guildId, leaderId) }, restriction);
 });
 
 test('revalida cargos profissionais, permissões e limites sem criar recursos', async (t) => {

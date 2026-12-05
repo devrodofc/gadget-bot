@@ -1,8 +1,10 @@
 import { Routes } from 'discord.js';
+import { createTeamCooldowns } from './cooldowns.js';
 
 const pageSize = 5;
 
 export function createTeamQueries(database, { rest, guildId }) {
+  const cooldowns = createTeamCooldowns(database);
   const membership = database.prepare(`
     SELECT t.* FROM team_members m JOIN teams t ON t.id = m.team_id AND t.guild_id = m.guild_id
     WHERE m.guild_id = ? AND m.user_id = ?
@@ -12,10 +14,12 @@ export function createTeamQueries(database, { rest, guildId }) {
   `);
   const channels = database.prepare('SELECT channel_id, purpose FROM team_channels WHERE team_id = ?');
   const roles = database.prepare('SELECT role_id FROM team_recruitment_roles WHERE team_id = ? ORDER BY role_id');
+  const pending = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND user_id = ?');
   const browse = database.prepare(`
     WITH active AS (SELECT id, name, description, recruitment, capacity FROM teams WHERE guild_id = ? AND state = 'active'),
     totals AS (SELECT COUNT(*) AS total FROM active)
-    SELECT active.*, total, (SELECT COUNT(*) FROM team_members WHERE guild_id = ? AND team_id = active.id) AS occupied
+    SELECT active.*, total, (SELECT COUNT(*) FROM team_members WHERE guild_id = ? AND team_id = active.id) AS occupied,
+      (SELECT COUNT(*) FROM team_participation_operations WHERE guild_id = ? AND team_id = active.id AND kind = 'join') AS reserved
     FROM active CROSS JOIN totals ORDER BY name COLLATE NOCASE, id LIMIT ?
     OFFSET (SELECT MIN(?, MAX(0, (total - 1) / ?)) * ? FROM totals)
   `);
@@ -28,26 +32,40 @@ export function createTeamQueries(database, { rest, guildId }) {
     return entries.map((team) => ({ ...team, roleIds: team.roleIds.filter((id) => available.has(id)) }));
   }
 
+  async function availableChannels(teamId, categoryId) {
+    const channelRows = channels.all(teamId);
+    if (!channelRows.length) return [];
+    const available = await rest.get(Routes.guildChannels(guildId), { signal: AbortSignal.timeout(5_000) });
+    const channelIds = new Set(available.filter((channel) => channel.parent_id === categoryId &&
+      (!channel.guild_id || channel.guild_id === guildId)).map(({ id }) => id));
+    return channelRows.filter(({ channel_id }) => channelIds.has(channel_id));
+  }
+
   return {
     async mine(userId) {
       const row = membership.get(guildId, userId);
       if (!row || row.state !== 'active') return { state: row?.state ?? 'none' };
       const memberIds = members.all(guildId, row.id).map(({ user_id }) => user_id);
-      const channelRows = channels.all(row.id);
-      const [withRecruitment, available] = await Promise.all([
+      const participationPending = Boolean(pending.get(guildId, userId));
+      const [withRecruitment, visibleChannels] = await Promise.all([
         withRoles([row]),
-        channelRows.length ? rest.get(Routes.guildChannels(guildId), { signal: AbortSignal.timeout(5_000) }) : [],
+        availableChannels(row.id, row.category_id),
       ]);
-      const channelIds = new Set(available.filter((channel) => channel.parent_id === row.category_id &&
-        (!channel.guild_id || channel.guild_id === guildId)).map(({ id }) => id));
-      return { ...withRecruitment[0], memberIds, channels: channelRows.filter(({ channel_id }) => channelIds.has(channel_id)) };
+      return { ...withRecruitment[0], memberIds, channels: visibleChannels, participationPending };
     },
 
-    async browse(requestedPage = 0) {
-      const rows = browse.all(guildId, guildId, pageSize, requestedPage, pageSize, pageSize);
+    async browse(requestedPage = 0, userId) {
+      const rows = browse.all(guildId, guildId, guildId, pageSize, requestedPage, pageSize, pageSize);
       const total = rows[0]?.total ?? 0;
       const pages = Math.max(1, Math.ceil(total / pageSize));
-      return { teams: await withRoles(rows), total, pages, page: Math.min(requestedPage, pages - 1) };
+      const viewer = userId ? {
+        member: Boolean(membership.get(guildId, userId)),
+        pending: Boolean(pending.get(guildId, userId)),
+        cooldown: cooldowns.active(guildId, userId),
+      } : undefined;
+      return { teams: await withRoles(rows), total, pages, page: Math.min(requestedPage, pages - 1), viewer };
     },
+
+    availableChannels,
   };
 }

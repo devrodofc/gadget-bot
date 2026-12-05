@@ -1,6 +1,9 @@
 import { channelMention, ContainerBuilder, MessageFlags, userMention } from 'discord.js';
 import { panelActions } from '../modules/teams/panel-actions.js';
 import { creationMessages, recruitmentLabels } from '../modules/teams/creation-rules.js';
+import { formatTimestamp } from './brasilia-time.js';
+import { participationMessages } from '../modules/teams/participation.js';
+import { cooldownLabels } from '../modules/teams/cooldowns.js';
 
 const styles = {
   success: { title: '✅ Comando executado', color: 0x2e7d32 },
@@ -17,30 +20,19 @@ const reasons = {
 };
 
 const outcomes = { published: 'Painel publicado', updated: 'Painel atualizado' };
-
-const dateTime = new Intl.DateTimeFormat('pt-BR', {
-  timeZone: 'America/Sao_Paulo',
-  day: '2-digit',
-  month: '2-digit',
-  year: 'numeric',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-});
-
-function formatTimestamp(occurredAt) {
-  const { day, month, year, hour, minute, second } = Object.fromEntries(
-    dateTime.formatToParts(new Date(occurredAt)).map(({ type, value }) => [type, value]),
-  );
-  return `${day}/${month}/${year} às ${hour}:${minute}:${second} (BRT)`;
-}
+const participationTitles = {
+  'team.join': '✅ Integrante entrou na equipe',
+  'team.leave': '✅ Integrante saiu da equipe',
+  'team.cooldown': '⏳ Cooldown de participação aplicado',
+};
 
 export function auditLogMessage(record) {
   const { title, color } = styles[record.result];
   const button = panelActions.get(record.metadata.buttonId);
   const created = record.action === 'team.create' && record.result === 'success';
-  const heading = created ? '✅ Equipe criada' : button && record.result === 'success' ? '🔘 Botão acionado' : title;
+  const participated = record.result === 'success' && participationTitles[record.action];
+  const { cooldown, name, occupied, capacity } = record.metadata;
+  const heading = created ? '✅ Equipe criada' : participated || (button && record.result === 'success' ? '🔘 Botão acionado' : title);
   const details = [
     ['Responsável', record.actorUserId && userMention(record.actorUserId)],
     ['Canal', record.channelId && channelMention(record.channelId)],
@@ -48,10 +40,12 @@ export function auditLogMessage(record) {
     ['Botão', record.metadata.navigation ? `${button?.label} (paginação)` : button?.label],
     ['Resultado', outcomes[record.metadata.outcome]],
     ['Usuário afetado', record.targetUserId],
-    ['Equipe', created && record.metadata.name],
+    ['Equipe', (created || participated) && name],
+    ['Integrantes', participated && capacity && `${occupied}/${capacity}`],
     ['Recrutamento', created && recruitmentLabels[record.metadata.recruitment]],
-    ['Equipe afetada', !created && record.teamId],
-    ['Motivo', reasons[record.reason] ?? creationMessages[record.reason]],
+    ['Equipe afetada', !(created || (participated && name)) && record.teamId],
+    ['Motivo', cooldown ? cooldownLabels[cooldown.reason] : reasons[record.reason] ?? participationMessages[record.reason] ?? creationMessages[record.reason]],
+    ['Término', cooldown && formatTimestamp(cooldown.expires_at)],
   ].filter(([, value]) => value)
     .map(([name, value]) => `**${name}:** ${value}`)
     .join('\n');
