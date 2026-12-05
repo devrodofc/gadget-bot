@@ -5,6 +5,44 @@ import { panelActions } from '../modules/teams/panel-actions.js';
 import { logger } from '../services/logger.js';
 import { teamFormId } from '../modules/teams/creation-rules.js';
 import { handleTeamCreation } from './create-team.js';
+import { isSnowflake } from '../config/env.js';
+import { myTeamMessage, teamDirectoryMessage, teamPagePrefix } from '../templates/team-queries.js';
+
+async function navigateTeams(interaction, teamQueries, recordAudit) {
+  const [owner, value, extra] = interaction.customId.slice(teamPagePrefix.length).split(':');
+  const page = Number(value);
+  const source = interaction.message;
+  const botId = interaction.client?.user?.id;
+  const allowed = extra === undefined && isSnowflake(owner) && owner === interaction.user?.id &&
+    /^\d+$/.test(value ?? '') && Number.isSafeInteger(page) && isSnowflake(botId) && source?.author?.id === botId &&
+    isSnowflake(interaction.channelId) && source.channelId === interaction.channelId && source.flags?.has(MessageFlags.Ephemeral);
+
+  let result = allowed ? 'failure' : 'denied';
+  try {
+    if (!allowed) {
+      await interaction.reply({ content: 'Esta navegação não está disponível para você.', flags: MessageFlags.Ephemeral });
+    } else {
+      await interaction.deferUpdate();
+      const directory = await teamQueries.browse(page);
+      await interaction.editReply(teamDirectoryMessage(directory, owner));
+      result = 'success';
+    }
+  } catch {
+    logger.error('Falha ao navegar na busca de equipes.');
+    if (allowed && interaction.deferred) {
+      try {
+        await interaction.followUp({ content: 'Não foi possível atualizar a busca. Tente novamente.', flags: MessageFlags.Ephemeral });
+      } catch {
+        logger.error('Falha ao enviar a resposta de erro da busca.');
+      }
+    }
+  }
+  await recordAudit?.({
+    guildId: interaction.guildId, interactionId: interaction.id, actorUserId: interaction.user?.id,
+    channelId: interaction.channelId, action: 'team_panel.button', origin: 'button', result,
+    metadata: { buttonId: 'teams:browse', navigation: true },
+  });
+}
 
 export async function handleInteraction(interaction, guildId, commands, recordAudit, context = {}) {
   if (interaction.guildId !== guildId) return;
@@ -19,6 +57,10 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
   let commandPath;
   let button;
   if (isButton) {
+    if (interaction.customId.startsWith(teamPagePrefix)) {
+      await navigateTeams(interaction, context.teamQueries, recordAudit);
+      return;
+    }
     button = panelActions.get(interaction.customId);
     if (!button) {
       await interaction.reply({ content: 'Este botão não está disponível.', flags: MessageFlags.Ephemeral });
@@ -50,8 +92,16 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
         flags: MessageFlags.Ephemeral,
       });
     } else if (isButton) {
-      if (interaction.customId === 'teams:create') await context.teamCreation.openForm(interaction);
-      else await interaction.reply({ content: button.response, flags: MessageFlags.Ephemeral });
+      if (interaction.customId === 'teams:create') {
+        await context.teamCreation.openForm(interaction);
+      } else {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const userId = interaction.user.id;
+        const response = interaction.customId === 'teams:mine'
+          ? myTeamMessage(await context.teamQueries.mine(userId))
+          : teamDirectoryMessage(await context.teamQueries.browse(), userId);
+        await interaction.editReply(response);
+      }
       result = 'success';
     } else {
       const operation = await command.execute(interaction, commands, context);

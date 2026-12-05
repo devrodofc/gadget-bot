@@ -63,11 +63,18 @@ O script cria ou atualiza por nome os comandos da aplicação exclusivamente no 
 1. Crie manualmente um canal de texto no servidor de testes e confirme que o bot já pode visualizá-lo e enviar mensagens. Preencha `DISCORD_TEAM_PANEL_CHANNEL_ID` no `.env` existente.
 2. Preencha `DISCORD_ADMIN_USER_IDS`, execute `npm run deploy:commands` e inicie com `npm start`. A lista é verificada na execução e no `/help`, independentemente dos cargos do Discord. O seletor de comandos do Discord pode mostrar o comando antes de o bot verificar o usuário.
 3. Com uma conta da lista, execute `/admin painel publicar`. Confira a Central de Equipes no canal configurado e a confirmação privada. Execute o comando novamente para confirmar que a própria mensagem é atualizada.
-4. Clique em **Criar equipe** para abrir o formulário. **Minha equipe** e **Buscar equipes** ainda respondem em privado que estão em desenvolvimento. Reinicie o bot e teste os botões da mesma mensagem. Com uma conta fora da lista, confirme que o comando administrativo é bloqueado e fica oculto no `/help`.
+4. Clique em **Criar equipe** para abrir o formulário. **Minha equipe** e **Buscar equipes** abrem consultas privadas. Reinicie o bot e teste os botões da mesma mensagem. Com uma conta fora da lista, confirme que o comando administrativo é bloqueado e fica oculto no `/help`.
 
 O SQLite guarda um painel ativo por servidor. Se a API confirmar a exclusão da mensagem, o comando publica uma substituta. Ao configurar outro canal e publicar, a mensagem antiga permanece no histórico e seus botões se tornam inativos. Publicações e cliques são registrados na auditoria.
 
 Se o Discord ficar sem confirmar uma criação, o bot mantém uma reserva em `team_panel_publications` para evitar duplicatas. A recuperação exige conferir o canal indicado nessa tabela. Com o bot parado e após o backup, um responsável deve reconciliar o ID da mensagem encontrada com `team_panels` e só então liberar a reserva correspondente. Quando for possível confirmar que o Discord não criou a mensagem, basta liberar a reserva daquele servidor para permitir nova publicação.
+
+## Consultas de equipes
+
+- **Minha equipe** exibe a equipe ativa, o líder, a ocupação, o recrutamento, os integrantes e os canais disponíveis. Sem equipe, orienta a usar a Central. Se houver uma criação incompleta, exibe o estado pendente.
+- **Buscar equipes** lista até cinco equipes ativas por página, incluindo abertas, fechadas e lotadas. A navegação atualiza os resultados e fica restrita à conta que iniciou a consulta. A busca usa resumos para descrições longas e pode indicar cargos adicionais com `+N` para respeitar os limites do Discord. [Limites dos componentes do Discord](https://docs.discord.com/developers/components/reference)
+
+Para validar, abra **Minha equipe** com uma conta participante e outra sem equipe. Confirme que o líder tem coroa, a contagem bate com os integrantes e os canais abrem pelo link. Depois, abra **Buscar equipes** com mais de cinco equipes ativas no servidor de testes, use **Próxima** e **Anterior**, e confira os limites da navegação, os estados de recrutamento e a ausência dos canais privados. Com o canal de auditoria configurado, confira os registros das consultas e da paginação.
 
 ## Criação de equipes
 

@@ -37,7 +37,11 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
     }],
     ['team_panel.button', (event) => {
       const buttonId = event.metadata?.buttonId;
-      if (event.origin === 'button' && panelActions.has(buttonId)) return { buttonId };
+      if (event.origin !== 'button' || !panelActions.has(buttonId)) return;
+      if (buttonId === 'teams:browse' && event.metadata.navigation === true) {
+        return { buttonId, navigation: true, ...(event.result === 'denied' ? { reason: 'invalid_pagination' } : {}) };
+      }
+      return { buttonId };
     }],
     ['team.create', ({ origin, result, metadata }) => {
       if (origin !== 'modal' || !metadata) return;

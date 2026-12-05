@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createTeamQueries } from '../src/modules/teams/queries.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,7 +41,7 @@ function panelFixture(t, database, options = {}) {
 function buttonInteraction(t, changes = {}) {
   return {
     id: '123456789012345609', guildId, channelId, message: { id: messageId }, user: { id: anotherId },
-    isButton: () => true, customId: 'teams:create', reply: t.mock.fn(), ...changes,
+    isButton: () => true, customId: 'teams:create', reply: t.mock.fn(), deferReply: t.mock.fn(), editReply: t.mock.fn(), ...changes,
   };
 }
 
@@ -95,8 +96,8 @@ test('publica, persiste e edita a mesma mensagem após reabrir o banco', async (
   const { service, rest, post } = panelFixture(t, db);
   assert.equal(service.isActive(buttonInteraction(t)), true);
   const clickAfterRestart = buttonInteraction(t, { customId: 'teams:mine' });
-  await handleInteraction(clickAfterRestart, guildId, commands, undefined, { teamPanel: service });
-  assert.match(clickAfterRestart.reply.mock.calls[0].arguments[0].content, /em desenvolvimento/);
+  await handleInteraction(clickAfterRestart, guildId, commands, undefined, { teamPanel: service, teamQueries: createTeamQueries(db, { guildId }) });
+  assert.match(JSON.stringify(clickAfterRestart.editReply.mock.calls[0].arguments[0]), /ainda não faz parte/);
   assert.deepEqual(await service.publish(guildId), { messageId, outcome: 'updated' });
   assert.equal(post.mock.callCount(), 0);
   assert.equal(rest.patch.mock.calls[0].arguments[0], `/channels/${channelId}/messages/${messageId}`);
@@ -206,16 +207,15 @@ test('os três botões roteiam as ações e auditam apenas o acionamento', async
   const rest = { get: async () => ({ id: logChannelId, guild_id: guildId, type: ChannelType.GuildText }), post };
   const record = createAuditService(db, { commands, rest, guildId, logChannelId });
   const teamCreation = { openForm: t.mock.fn() };
+  const teamQueries = createTeamQueries(db, { guildId });
   for (const [index, [customId, text]] of [
-    ['teams:create', null], ['teams:mine', /gerenciamento da sua equipe/], ['teams:browse', /busca de equipes/],
+    ['teams:create', null], ['teams:mine', /ainda não faz parte/], ['teams:browse', /Nenhuma equipe ativa/],
   ].entries()) {
     const interaction = buttonInteraction(t, { id: `12345678901234562${index}`, customId });
-    await handleInteraction(interaction, guildId, commands, record, { teamPanel: service, teamCreation });
+    await handleInteraction(interaction, guildId, commands, record, { teamPanel: service, teamCreation, teamQueries });
     if (text) {
-      const [reply] = interaction.reply.mock.calls[0].arguments;
-      assert.equal(reply.flags, MessageFlags.Ephemeral);
-      assert.match(reply.content, text);
-      assert.match(reply.content, /em desenvolvimento/);
+      assert.equal(interaction.deferReply.mock.calls[0].arguments[0].flags, MessageFlags.Ephemeral);
+      assert.match(JSON.stringify(interaction.editReply.mock.calls[0].arguments[0]), text);
     } else {
       assert.deepEqual(teamCreation.openForm.mock.calls[0].arguments, [interaction]);
       assert.equal(interaction.reply.mock.callCount(), 0);

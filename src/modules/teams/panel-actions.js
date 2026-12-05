@@ -8,11 +8,9 @@ export const panelActions = new Map([
   ['teams:mine', {
     emoji: '👥', label: 'Minha equipe', style: ButtonStyle.Secondary,
     description: 'Visualize e gerencie sua equipe.',
-    response: 'A visualização e o gerenciamento da sua equipe estão em desenvolvimento.',
   }],
   ['teams:browse', {
     emoji: '🔎', label: 'Buscar equipes', style: ButtonStyle.Secondary,
     description: 'Explore as equipes e encontre oportunidades de colaboração.',
-    response: 'A busca de equipes está em desenvolvimento.',
   }],
 ]);

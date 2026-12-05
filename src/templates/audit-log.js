@@ -13,6 +13,7 @@ const reasons = {
   missing_permission: 'Permissão insuficiente',
   execution_failed: 'Falha na execução',
   inactive_panel: 'Painel inativo',
+  invalid_pagination: 'Navegação indisponível para o usuário',
 };
 
 const outcomes = { published: 'Painel publicado', updated: 'Painel atualizado' };
@@ -44,7 +45,7 @@ export function auditLogMessage(record) {
     ['Responsável', record.actorUserId && userMention(record.actorUserId)],
     ['Canal', record.channelId && channelMention(record.channelId)],
     ['Comando', record.metadata.command && `/${record.metadata.command}`],
-    ['Botão', button?.label],
+    ['Botão', record.metadata.navigation ? `${button?.label} (paginação)` : button?.label],
     ['Resultado', outcomes[record.metadata.outcome]],
     ['Usuário afetado', record.targetUserId],
     ['Equipe', created && record.metadata.name],
