@@ -4,6 +4,7 @@ import { creationMessages, recruitmentLabels } from '../modules/teams/creation-r
 import { formatTimestamp } from './brasilia-time.js';
 import { participationMessages } from '../modules/teams/participation.js';
 import { cooldownLabels } from '../modules/teams/cooldowns.js';
+import { inviteMessages } from '../modules/teams/invites.js';
 
 const styles = {
   success: { title: '✅ Comando executado', color: 0x2e7d32 },
@@ -25,6 +26,13 @@ const participationTitles = {
   'team.leave': '✅ Integrante saiu da equipe',
   'team.cooldown': '⏳ Cooldown de participação aplicado',
 };
+const inviteTitles = {
+  'team.invite.send': '✅ Convite enviado',
+  'team.invite.delivery': '⚠️ Mensagem privada não confirmada',
+  'team.invite.accept': '✅ Convite aceito',
+  'team.invite.decline': '✅ Convite recusado',
+  'team.invite.expire': '⌛ Convite expirado',
+};
 
 export function auditLogMessage(record) {
   const { title, color } = styles[record.result];
@@ -32,19 +40,23 @@ export function auditLogMessage(record) {
   const created = record.action === 'team.create' && record.result === 'success';
   const participated = record.result === 'success' && participationTitles[record.action];
   const { cooldown, name, occupied, capacity } = record.metadata;
-  const heading = created ? '✅ Equipe criada' : participated || (button && record.result === 'success' ? '🔘 Botão acionado' : title);
+  const invitation = record.action.startsWith('team.invite.');
+  const inviteTitle = record.result === 'success' || ['team.invite.expire', 'team.invite.delivery'].includes(record.action)
+    ? inviteTitles[record.action] : undefined;
+  const heading = created ? '✅ Equipe criada' : participated || inviteTitle || (button && record.result === 'success' ? '🔘 Botão acionado' : title);
   const details = [
     ['Responsável', record.actorUserId && userMention(record.actorUserId)],
     ['Canal', record.channelId && channelMention(record.channelId)],
     ['Comando', record.metadata.command && `/${record.metadata.command}`],
     ['Botão', record.metadata.navigation ? `${button?.label} (paginação)` : button?.label],
     ['Resultado', outcomes[record.metadata.outcome]],
-    ['Usuário afetado', record.targetUserId],
-    ['Equipe', (created || participated) && name],
+    [invitation ? 'Convidado' : 'Usuário afetado', record.targetUserId && (invitation ? userMention(record.targetUserId) : record.targetUserId)],
+    ['Equipe', (created || participated || invitation) && name],
+    ['Convites expirados', record.metadata.count],
     ['Integrantes', participated && capacity && `${occupied}/${capacity}`],
     ['Recrutamento', created && recruitmentLabels[record.metadata.recruitment]],
-    ['Equipe afetada', !(created || (participated && name)) && record.teamId],
-    ['Motivo', cooldown ? cooldownLabels[cooldown.reason] : reasons[record.reason] ?? participationMessages[record.reason] ?? creationMessages[record.reason]],
+    ['Equipe afetada', !(created || ((participated || invitation) && name)) && record.teamId],
+    ['Motivo', cooldown ? cooldownLabels[cooldown.reason] : inviteMessages[record.reason] ?? reasons[record.reason] ?? participationMessages[record.reason] ?? creationMessages[record.reason]],
     ['Término', cooldown && formatTimestamp(cooldown.expires_at)],
   ].filter(([, value]) => value)
     .map(([name, value]) => `**${name}:** ${value}`)

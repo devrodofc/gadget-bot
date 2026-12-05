@@ -8,6 +8,7 @@ import { createTeamPanelService } from './modules/teams/panel.js';
 import { createTeamCreationService } from './modules/teams/creation.js';
 import { createTeamQueries } from './modules/teams/queries.js';
 import { createTeamParticipation } from './modules/teams/participation.js';
+import { createTeamInvites } from './modules/teams/invites.js';
 import { createAuditService } from './services/audit.js';
 import { logger } from './services/logger.js';
 
@@ -61,6 +62,7 @@ async function start() {
     });
     const teamQueries = createTeamQueries(database, { rest: client.rest, guildId });
     const participation = createTeamParticipation(database, { writer: publisher, guildId });
+    const teamInvites = createTeamInvites(database, { rest: client.rest, guildId });
     const handleParticipation = createParticipationHandler({ participation, teamQueries, recordAudit });
     logger.info('Banco SQLite inicializado. Conectando ao Discord.');
     process.on('SIGINT', shutdown);
@@ -79,7 +81,9 @@ async function start() {
     });
     client.on(Events.InteractionCreate, (interaction) => {
       if (stopping) return;
-      const task = handleInteraction(interaction, guildId, commands, recordAudit, { adminUserIds, teamPanel, teamCreation, teamQueries, handleParticipation })
+      const task = handleInteraction(interaction, guildId, commands, recordAudit, {
+        adminUserIds, teamPanel, teamCreation, teamQueries, handleParticipation, participation, teamInvites, inviteWriter: publisher,
+      })
         .catch(() => logger.error('Falha operacional ao tratar uma interação.'))
         .finally(() => pending.delete(task));
       pending.add(task);

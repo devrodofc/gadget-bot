@@ -4,6 +4,7 @@ import { commandEntries } from '../commands/command-paths.js';
 import { isSnowflake } from '../config/env.js';
 import { creationMessages, normalizeTeamName, recruitmentLabels, teamChannels } from '../modules/teams/creation-rules.js';
 import { panelActions } from '../modules/teams/panel-actions.js';
+import { inviteMessages } from '../modules/teams/invites.js';
 import { cooldownLabels } from '../modules/teams/cooldowns.js';
 import { isTeamId, participationMessages } from '../modules/teams/participation.js';
 import { auditLogMessage } from '../templates/audit-log.js';
@@ -49,6 +50,17 @@ function participationMetadata({ action, origin, result, metadata }) {
 export function createAuditService(database, { rest, guildId, logChannelId, commands }) {
   const commandNames = new Set(commands.flatMap((command) => commandEntries(command).map(({ path }) => path)));
   const actions = new Map([
+    ...['send', 'delivery', 'accept', 'decline', 'expire', 'list'].map((kind) => [`team.invite.${kind}`, ({ origin, metadata }) => {
+      if (!['button', 'slash_command'].includes(origin) || !metadata) return;
+      const { inviteId, name, reason, operationId, count } = metadata;
+      return {
+        ...(isTeamId(inviteId) ? { inviteId } : {}),
+        ...(isTeamId(operationId) ? { operationId } : {}),
+        ...(typeof name === 'string' && normalizeTeamName(name)?.name === name ? { name } : {}),
+        ...(typeof reason === 'string' && (Object.hasOwn(inviteMessages, reason) || Object.hasOwn(participationMessages, reason)) ? { reason } : {}),
+        ...(Number.isSafeInteger(count) && count > 0 ? { count } : {}),
+      };
+    }]),
     ['team.join', participationMetadata],
     ['team.leave', participationMetadata],
     ['team.cooldown', participationMetadata],

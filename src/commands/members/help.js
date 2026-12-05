@@ -8,9 +8,9 @@ export const help = {
   category: 'members',
   requiredPermissions: 0n,
 
-  async execute(interaction, commands, { adminUserIds } = {}) {
+  async execute(interaction, commands, { adminUserIds, teamInvites } = {}) {
     const visibleCommands = commands.filter((command) =>
-      canUseCommand(command, interaction, adminUserIds),
+      canUseCommand(command, interaction, adminUserIds, teamInvites),
     );
     const container = new ContainerBuilder().addTextDisplayComponents((text) =>
       text.setContent('# Comandos da GADGET'),

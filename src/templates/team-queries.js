@@ -7,7 +7,7 @@ import { formatTimestamp } from './brasilia-time.js';
 
 export const teamPagePrefix = 'teams:browse:page:';
 
-function safeText(value, limit) {
+export function safeText(value, limit) {
   const escaped = escapeMarkdown(value.replace(/[\p{Cc}\p{Cf}]/gu, ' ')
     .replace(/[<>@]/g, (char) => ({ '<': '＜', '>': '＞', '@': '＠' })[char]));
   if (escaped.length <= limit) return escaped;

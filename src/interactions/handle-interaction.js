@@ -5,9 +5,11 @@ import { panelActions } from '../modules/teams/panel-actions.js';
 import { logger } from '../services/logger.js';
 import { teamFormId } from '../modules/teams/creation-rules.js';
 import { handleTeamCreation } from './create-team.js';
-import { myTeamMessage, teamDirectoryMessage, teamPagePrefix } from '../templates/team-queries.js';
+import { teamDirectoryMessage, teamPagePrefix } from '../templates/team-queries.js';
 import { participationPrefix } from '../modules/teams/participation.js';
 import { isPrivateTeamMessage } from './team-participation.js';
+import { invitePrefix } from '../modules/teams/invites.js';
+import { handleInviteButton, myTeamOrInvites } from './team-invites.js';
 
 async function navigateTeams(interaction, teamQueries, recordAudit) {
   const [owner, value, extra] = interaction.customId.slice(teamPagePrefix.length).split(':');
@@ -55,6 +57,10 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
   let commandPath;
   let button;
   if (isButton) {
+    if (interaction.customId.startsWith(invitePrefix)) {
+      await handleInviteButton(interaction, context, recordAudit, invitePrefix);
+      return;
+    }
     if (interaction.customId.startsWith(participationPrefix)) {
       await context.handleParticipation(interaction);
       return;
@@ -86,7 +92,7 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
   try {
     const allowed = isButton
       ? context.teamPanel?.isActive(interaction)
-      : canUseCommand(command, interaction, context.adminUserIds);
+      : canUseCommand(command, interaction, context.adminUserIds, context.teamInvites);
     if (!allowed) {
       result = 'denied';
       await interaction.reply({
@@ -100,13 +106,14 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         const userId = interaction.user.id;
         const response = interaction.customId === 'teams:mine'
-          ? myTeamMessage(await context.teamQueries.mine(userId), userId)
+          ? await myTeamOrInvites(interaction, context, recordAudit)
           : teamDirectoryMessage(await context.teamQueries.browse(0, userId), userId);
         await interaction.editReply(response);
       }
       result = 'success';
     } else {
-      const operation = await command.execute(interaction, commands, context);
+      const operation = await command.execute(interaction, commands, { ...context, recordAudit });
+      if (operation?.auditHandled) return;
       result = operation?.result ?? 'success';
       outcome = operation?.outcome;
     }

@@ -31,14 +31,17 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
   const count = database.prepare('SELECT COUNT(*) AS total FROM team_members WHERE guild_id = ? AND team_id = ?');
   const reserved = database.prepare("SELECT COUNT(*) AS total FROM team_participation_operations WHERE guild_id = ? AND team_id = ? AND kind = 'join'");
   const reserve = database.prepare(`
-    INSERT INTO team_participation_operations (id, guild_id, user_id, team_id, role_id, kind, state, started_at)
-    VALUES (?, ?, ?, ?, ?, ?, 'applying', ?)
+    INSERT INTO team_participation_operations (id, guild_id, user_id, team_id, role_id, kind, state, started_at, invite_id)
+    VALUES (?, ?, ?, ?, ?, ?, 'applying', ?, ?)
   `);
   const release = database.prepare('DELETE FROM team_participation_operations WHERE id = ?');
   const review = database.prepare("UPDATE team_participation_operations SET state = 'needs_review', discord_confirmed_at = ? WHERE id = ?");
   const add = database.prepare('INSERT INTO team_members (team_id, guild_id, user_id, joined_at) VALUES (?, ?, ?, ?)');
   const remove = database.prepare('DELETE FROM team_members WHERE guild_id = ? AND user_id = ? AND team_id = ? AND joined_at = ?');
   const touch = database.prepare('UPDATE teams SET updated_at = ? WHERE guild_id = ? AND id = ?');
+  const findInvite = database.prepare('SELECT * FROM team_invites WHERE guild_id = ? AND invitee_id = ? AND id = ?');
+  const updateInvite = database.prepare("UPDATE team_invites SET state = ?, responded_at = ? WHERE id = ? AND state = 'PENDING'");
+  const cancelInvites = database.prepare("UPDATE team_invites SET state = 'CANCELLED', responded_at = ? WHERE guild_id = ? AND invitee_id = ? AND state = 'PENDING'");
 
   function transaction(run) {
     database.exec('BEGIN IMMEDIATE');
@@ -52,7 +55,7 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
     }
   }
 
-  function check(kind, serverId, userId, teamId, joinedAt) {
+  function check(kind, serverId, userId, teamId, joinedAt, invite) {
     if (serverId !== guildId || !isSnowflake(userId) || !isTeamId(teamId)) return { reason: 'invalid_participant' };
     const team = findTeam.get(guildId, teamId);
     if (team?.state !== 'active' || !isSnowflake(team.role_id) || team.role_id === guildId) return { reason: 'team_unavailable' };
@@ -65,9 +68,11 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
       return { team, joinedAt: member.joined_at };
     }
 
-    if (team.recruitment !== 'open') return { reason: 'recruitment_closed' };
+    if (invite ? invite.leader_id !== team.leader_id : team.recruitment !== 'open') {
+      return { reason: invite ? 'invite_invalid' : 'recruitment_closed' };
+    }
     if (member) return { reason: 'already_member' };
-    const cooldown = cooldowns.active(guildId, userId, clock());
+    const cooldown = !invite && cooldowns.active(guildId, userId, clock());
     if (cooldown) return { reason: 'active_cooldown', cooldown };
     if (count.get(guildId, teamId).total + reserved.get(guildId, teamId).total >= team.capacity) return { reason: 'team_full' };
     return { team };
@@ -83,12 +88,26 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
     return { result: 'failure', reason: 'participation_review', operationId: id };
   }
 
-  async function change(kind, serverId, userId, teamId, joinedAt) {
+  async function change(kind, serverId, userId, teamId, joinedAt, inviteId = null) {
     const operation = transaction(() => {
-      const checked = check(kind, serverId, userId, teamId, joinedAt);
-      if (checked.reason) return checked;
+      let invite;
+      const timestamp = new Date(clock()).toISOString();
+      if (inviteId !== null) {
+        if (serverId !== guildId || !isSnowflake(userId) || !isTeamId(inviteId)) return { reason: 'invite_invalid' };
+        invite = findInvite.get(guildId, userId, inviteId);
+        if (invite?.state === 'EXPIRED') return { reason: 'invite_expired', teamId: invite.team_id };
+        if (invite?.state !== 'PENDING') return { reason: 'invite_invalid' };
+        if (pending.get(guildId, userId)) return { reason: 'participation_pending', teamId: invite.team_id };
+        teamId = invite.team_id;
+        if (invite.expires_at <= timestamp) {
+          updateInvite.run('EXPIRED', timestamp, inviteId);
+          return { reason: 'invite_expired', teamId };
+        }
+      }
+      const checked = check(kind, serverId, userId, teamId, joinedAt, invite);
+      if (checked.reason) return { ...checked, teamId };
       const id = randomUUID();
-      reserve.run(id, guildId, userId, teamId, checked.team.role_id, kind, new Date(clock()).toISOString());
+      reserve.run(id, guildId, userId, teamId, checked.team.role_id, kind, timestamp, inviteId);
       return { ...checked, id };
     });
     if (operation.reason) return { result: 'denied', ...operation };
@@ -102,12 +121,12 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
     } catch (error) {
       if (error instanceof DiscordAPIError && [400, 401, 403, 404].includes(error.status)) {
         try {
-          if (release.run(id).changes === 1) return { result: 'failure', reason: 'role_change_failed', operationId: id };
+          if (release.run(id).changes === 1) return { result: 'failure', reason: 'role_change_failed', operationId: id, teamId };
         } catch {
           logger.error('Falha ao liberar a reserva após recusa do Discord.');
         }
       }
-      return needsReview(id);
+      return { ...needsReview(id), teamId };
     }
 
     const now = clock();
@@ -119,8 +138,12 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
 
         let cooldown;
         if (kind === 'join') {
-          if (current.recruitment !== 'open' || count.get(guildId, teamId).total >= current.capacity) throw new Error('Vaga indisponível.');
+          const invite = inviteId && findInvite.get(guildId, userId, inviteId);
+          if ((inviteId ? invite?.state !== 'PENDING' || invite.leader_id !== current.leader_id : current.recruitment !== 'open') ||
+              count.get(guildId, teamId).total >= current.capacity) throw new Error('Vaga indisponível.');
           add.run(teamId, guildId, userId, confirmedAt);
+          if (inviteId && updateInvite.run('ACCEPTED', confirmedAt, inviteId).changes !== 1) throw new Error('Convite indisponível.');
+          cancelInvites.run(confirmedAt, guildId, userId);
         } else {
           if (current.leader_id === userId || remove.run(guildId, userId, teamId, operation.joinedAt).changes !== 1) {
             throw new Error('Vínculo alterado.');
@@ -132,13 +155,16 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
         return { result: 'success', team: current, occupied: count.get(guildId, teamId).total, cooldown, operationId: id };
       });
     } catch {
-      return needsReview(id, confirmedAt);
+      return { ...needsReview(id, confirmedAt), teamId };
     }
   }
 
   return {
     previewLeave: (serverId, userId, teamId) => check('leave', serverId, userId, teamId),
     join: (serverId, userId, teamId) => change('join', serverId, userId, teamId),
+    acceptInvite: (serverId, userId, inviteId) => isTeamId(inviteId)
+      ? change('join', serverId, userId, undefined, undefined, inviteId)
+      : { result: 'denied', reason: 'invite_invalid' },
     leave: (serverId, userId, teamId, joinedAt) => typeof joinedAt === 'string'
       ? change('leave', serverId, userId, teamId, joinedAt)
       : { result: 'denied', reason: 'stale_confirmation' },

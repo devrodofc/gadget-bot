@@ -25,8 +25,8 @@ function interactionFor(overrides = {}) {
   return { interaction, replies };
 }
 
-test('o registro contém /help e /admin com metadados completos', () => {
-  assert.deepEqual(commands.map(({ name }) => name), ['help', 'admin']);
+test('o registro contém /help, /admin e /equipe com metadados completos', () => {
+  assert.deepEqual(commands.map(({ name }) => name), ['help', 'admin', 'equipe']);
   assert.deepEqual(Object.values(categories), ['Membros', 'Líderes', 'Administradores']);
   assert.equal(help.category, 'members');
   assert.equal(help.description, 'Exibe os comandos disponíveis do bot GADGET.');
@@ -40,7 +40,8 @@ test('o registro envia somente definições de slash commands para a rota do ser
   const post = t.mock.fn();
   await deployCommands({ post }, { clientId, guildId }, commands);
 
-  assert.equal(post.mock.callCount(), 2);
+  assert.equal(post.mock.callCount(), 3);
+  assert.equal(post.mock.calls[2].arguments[1].body.options[0].options[0].type, ApplicationCommandOptionType.User);
   assert.deepEqual(post.mock.calls[0].arguments, [
     `/applications/${clientId}/guilds/${guildId}/commands`,
     {

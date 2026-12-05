@@ -110,6 +110,18 @@ node --input-type=module -e '
 3. Em **Minha equipe**, abra a confirmação e cancele. Depois confirme uma nova saída e verifique a retirada do cargo, a nova ocupação e os eventos de saída e cooldown.
 4. Tente entrar em outra equipe com a conta que saiu. Confira o motivo, o término em Brasília e o tempo restante antes e depois de reiniciar. Use uma conta de líder para confirmar que a saída direta fica indisponível.
 
+## Convites de equipe
+
+O líder registrado no SQLite de uma equipe ativa pode usar `/equipe convidar membro:@Usuário` no servidor configurado. O destinatário precisa ser um membro humano do servidor, estar sem equipe e sem operação de participação pendente. O comando exige vaga, aceita recrutamento fechado e bloqueia convites pendentes duplicados da mesma equipe para a mesma pessoa.
+
+Os convites são gravados antes da tentativa de mensagem privada, com validade de 48 horas. A mensagem aponta para o painel já publicado. Se a entrega não for confirmada, o convite fica disponível em **Minha equipe**. A listagem privada apresenta até quatro convites por página e omite os canais das equipes convidantes.
+
+O aceite preserva a capacidade e o vínculo único por servidor, mesmo quando ignora o cooldown e o estado do recrutamento. A reserva usa o mesmo fluxo do ingresso voluntário. Após confirmar o cargo, o bot registra o vínculo, aceita o convite e cancela os outros pendentes na mesma transação. O cooldown existente mantém seu prazo. Só o destinatário pode recusar; a recusa mantém o estado do cooldown.
+
+A migração `006_team_invites.sql` cria `team_invites` e vincula operações de participação a um convite quando aplicável. Se a atribuição do cargo ficar incerta, o convite permanece pendente e vinculado à reserva. Use a recuperação da Sprint 06 para reconciliar o cargo com o vínculo no SQLite antes de liberar a reserva. Se um aceite foi reservado antes da expiração, a conclusão dessa operação usa a validade já verificada. Novos aceites são recusados a partir do horário de expiração.
+
+Para a validação conjunta no servidor de testes, execute `npm run deploy:commands` e `npm start` com o painel já publicado. Confira `/equipe convidar` na seção **Líderes** do `/help` com uma conta líder e com uma sem liderança. Envie um convite em equipe fechada, verifique a DM e tente novamente com DMs bloqueadas usando outro destinatário. Abra **Minha equipe** para aceitar com uma conta em cooldown ou recusar, e confira a ocupação, os estados dos convites e a auditoria. [Mensagens privadas na API do Discord](https://docs.discord.com/developers/resources/user#create-dm)
+
 ## Criação de equipes
 
 **Criar equipe** abre um formulário nativo com nome e recrutamento obrigatórios e descrição opcional. O nome aceita de 3 a 50 caracteres com letras, números, espaços, hífens e sublinhados. Para comparar nomes, o bot ignora caixa, aplica normalização Unicode e reduz espaços consecutivos a um. A descrição aceita até 500 caracteres. **Procurando integrantes** aparece quando existem cargos elegíveis na lista configurada. Esses cargos são preferências de recrutamento e aparecem na confirmação com notificações desativadas. [Componentes de formulário do Discord](https://docs.discord.com/developers/components/reference#string-select)
@@ -203,3 +215,4 @@ Os testes usam bancos em memória ou arquivos temporários e simulam a API do Di
 | --- | --- | --- |
 | `/help` | Membros | Exibe os comandos disponíveis do bot GADGET em uma resposta privada. |
 | `/admin painel publicar` | Administradores | Publica ou atualiza o painel de equipes no canal configurado. |
+| `/equipe convidar membro:@Usuário` | Líderes | Convida um membro para sua equipe. |
