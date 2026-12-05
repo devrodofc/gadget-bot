@@ -86,6 +86,7 @@ config.local.*
 
 # Bancos locais e arquivos temporários
 /data/
+backups/
 *.db
 *.db-*
 *.sqlite

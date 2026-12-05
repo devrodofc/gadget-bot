@@ -7,5 +7,6 @@
 - Execute alterações no Discord exclusivamente no servidor de testes autorizado. É proibido alterar o servidor de produção.
 - Justifique cada nova dependência.
 - Defina categoria, descrição e requisitos de autorização no registro central de cada comando para que ele apareça automaticamente no `/help` conforme as permissões do usuário. Aplique a autorização também na execução do comando.
+- Evolua o banco com novas migrações sem editar as já aplicadas. Na auditoria, grave antes de publicar e inclua somente campos validados de uma lista permitida, sem mensagens privadas, credenciais ou objetos completos de interações.
 - Teste todas as novas funcionalidades.
 - Aguarde revisão e aprovação antes de fazer commit ou push.

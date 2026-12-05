@@ -126,7 +126,7 @@ test('responde em privado quando a execução falha e usa uma mensagem de log fi
   await handleInteraction(interaction, guildId, [failingCommand]);
 
   assert.deepEqual(log.mock.calls.map(({ arguments: args }) => args), [
-    ['Falha ao processar um comando do Discord.'],
+    ['[ERROR] Falha ao processar um comando do Discord.'],
   ]);
   assert.deepEqual(replies, [{
     content: 'Não foi possível executar este comando. Tente novamente.',

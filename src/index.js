@@ -1,51 +1,84 @@
 import { Client, Events } from 'discord.js';
 import { commands } from './commands/registry.js';
 import { readConfig } from './config/env.js';
+import { openDatabase } from './database/connection.js';
 import { handleInteraction } from './interactions/handle-interaction.js';
+import { createAuditService } from './services/audit.js';
+import { logger } from './services/logger.js';
 
-const { token, guildId } = readConfig();
+const { token, guildId, logChannelId } = readConfig();
 // O Gateway entrega INTERACTION_CREATE sem exigir intents.
 const client = new Client({ intents: [], allowedMentions: { parse: [] } });
+const pending = new Set();
 let stopping = false;
 
-async function shutdown() {
-  if (stopping) return;
-  stopping = true;
+const database = initializeDatabase();
+if (database) await start();
 
+function initializeDatabase() {
   try {
-    await client.destroy();
-    console.log('Conexão com o Discord encerrada.');
+    return openDatabase();
   } catch {
-    console.error('Falha ao encerrar a conexão com o Discord.');
+    logger.error('Falha ao inicializar o SQLite. Verifique o arquivo, as permissões e as migrações.');
     process.exitCode = 1;
   }
 }
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
-
-client.once(Events.ClientReady, () => {
-  if (!stopping) console.log('Bot GADGET conectado ao Discord.');
-});
-client.on(Events.Error, () => console.error('Erro no cliente Discord.'));
-client.on(Events.ShardError, () => console.error('Erro na conexão com o Gateway do Discord.'));
-client.on(Events.ShardDisconnect, () => {
+async function shutdown() {
   if (stopping) return;
-  console.error('O Gateway do Discord encerrou a conexão sem possibilidade de reconexão.');
-  process.exitCode = 1;
-  void shutdown();
-});
-client.on(Events.InteractionCreate, (interaction) => {
-  if (!stopping) return handleInteraction(interaction, guildId, commands);
-});
+  stopping = true;
+  await Promise.allSettled(pending);
 
-try {
-  await client.login(token);
-  if (stopping) await client.destroy();
-} catch {
-  if (!stopping) {
-    console.error('Falha ao conectar ao Discord. Verifique a configuração e a conexão.');
+  try {
+    await client.destroy();
+    logger.info('Conexão com o Discord encerrada.');
+  } catch {
+    logger.error('Falha ao encerrar a conexão com o Discord.');
     process.exitCode = 1;
-    await shutdown();
+  }
+
+  try {
+    database.close();
+    logger.info('Banco SQLite encerrado.');
+  } catch {
+    logger.error('Falha ao encerrar o banco SQLite.');
+    process.exitCode = 1;
+  }
+}
+
+async function start() {
+  try {
+    const recordAudit = createAuditService(database, { rest: client.rest, guildId, logChannelId, commands });
+    logger.info('Banco SQLite inicializado. Conectando ao Discord.');
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+
+    client.once(Events.ClientReady, () => {
+      if (!stopping) logger.info('Bot GADGET conectado ao Discord.');
+    });
+    client.on(Events.Error, () => logger.error('Erro no cliente Discord.'));
+    client.on(Events.ShardError, () => logger.error('Erro na conexão com o Gateway do Discord.'));
+    client.on(Events.ShardDisconnect, () => {
+      if (stopping) return;
+      logger.error('O Gateway do Discord encerrou a conexão sem possibilidade de reconexão.');
+      process.exitCode = 1;
+      void shutdown();
+    });
+    client.on(Events.InteractionCreate, (interaction) => {
+      if (stopping) return;
+      const task = handleInteraction(interaction, guildId, commands, recordAudit)
+        .catch(() => logger.error('Falha operacional ao tratar uma interação.'))
+        .finally(() => pending.delete(task));
+      pending.add(task);
+    });
+
+    await client.login(token);
+    if (stopping) await client.destroy();
+  } catch {
+    if (!stopping) {
+      logger.error('Falha ao iniciar o bot. Verifique a configuração e a conexão.');
+      process.exitCode = 1;
+      await shutdown();
+    }
   }
 }

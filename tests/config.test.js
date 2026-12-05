@@ -31,3 +31,11 @@ test('rejeita valores inválidos sem incluir seus conteúdos na mensagem de erro
   );
   assert.throws(() => readConfig({ ...env, DISCORD_CLIENT_ID: 'abc' }), /DISCORD_CLIENT_ID/);
 });
+
+test('aceita um ID de canal opcional e rejeita valores inválidos', () => {
+  assert.equal(readConfig({ ...env, DISCORD_LOG_CHANNEL_ID: ' ' }).logChannelId, undefined);
+  assert.equal(readConfig({ ...env, DISCORD_LOG_CHANNEL_ID: ' 123456789012345680 ' }).logChannelId, '123456789012345680');
+  assert.throws(() => readConfig({ ...env, DISCORD_LOG_CHANNEL_ID: 'inválido' }), {
+    message: 'Variáveis de ambiente ausentes ou inválidas (DISCORD_LOG_CHANNEL_ID).',
+  });
+});

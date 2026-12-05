@@ -1,10 +1,15 @@
 const snowflakePattern = /^[1-9]\d{16,19}$/;
 const maxSnowflake = (1n << 64n) - 1n;
 
+export function isSnowflake(value) {
+  return typeof value === 'string' && snowflakePattern.test(value) && BigInt(value) <= maxSnowflake;
+}
+
 export function readConfig(env = process.env) {
   const token = env.DISCORD_TOKEN?.trim();
   const clientId = env.DISCORD_CLIENT_ID?.trim();
   const guildId = env.DISCORD_GUILD_ID?.trim();
+  const logChannelId = env.DISCORD_LOG_CHANNEL_ID?.trim();
   const invalid = [];
 
   if (!token || /\s/.test(token)) invalid.push('DISCORD_TOKEN');
@@ -13,14 +18,14 @@ export function readConfig(env = process.env) {
     ['DISCORD_CLIENT_ID', clientId],
     ['DISCORD_GUILD_ID', guildId],
   ]) {
-    if (!value || !snowflakePattern.test(value) || BigInt(value) > maxSnowflake) {
-      invalid.push(name);
-    }
+    if (!isSnowflake(value)) invalid.push(name);
   }
+
+  if (logChannelId && !isSnowflake(logChannelId)) invalid.push('DISCORD_LOG_CHANNEL_ID');
 
   if (invalid.length > 0) {
     throw new Error(`Variáveis de ambiente ausentes ou inválidas (${invalid.join(', ')}).`);
   }
 
-  return { token, clientId, guildId };
+  return { token, clientId, guildId, ...(logChannelId ? { logChannelId } : {}) };
 }

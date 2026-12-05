@@ -1,0 +1,98 @@
+import { randomBytes } from 'node:crypto';
+import { ChannelType, Routes } from 'discord.js';
+import { isSnowflake } from '../config/env.js';
+import { auditLogMessage } from '../templates/audit-log.js';
+import { logger } from './logger.js';
+
+const summaries = {
+  success: () => logger.info('Ação concluída e registrada na auditoria.'),
+  denied: () => logger.warn('Tentativa sem autorização registrada na auditoria.'),
+  failure: () => logger.error('Falha na execução da ação registrada na auditoria.'),
+  info: () => logger.info('Informação administrativa registrada na auditoria.'),
+};
+
+const reasons = {
+  success: null,
+  denied: 'missing_permission',
+  failure: 'execution_failed',
+  info: null,
+};
+
+const uuidPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
+export function createAuditService(database, { rest, guildId, logChannelId, commands }) {
+  const commandNames = new Set(commands.map(({ name }) => name));
+  const actions = new Map([
+    ['command.execute', (event) => {
+      const command = event.metadata?.command;
+      if (event.origin === 'slash_command' && commandNames.has(command)) return { command };
+    }],
+  ]);
+  const insert = database.prepare(`
+    INSERT INTO audit_logs (
+      id, occurred_at, guild_id, interaction_id, actor_user_id, channel_id, target_user_id,
+      team_id, action, origin, result, reason, metadata
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (guild_id, interaction_id, action) DO NOTHING
+  `);
+
+  if (!logChannelId) {
+    logger.warn('Canal de auditoria não configurado. Os registros serão gravados somente no SQLite.');
+  }
+
+  return async function recordAudit(event) {
+    let record;
+    try {
+      const {
+        interactionId, actorUserId = null, channelId = null, targetUserId = null,
+        teamId = null, action, origin, result,
+      } = event;
+      // Cada ação projeta somente os metadados permitidos para ela.
+      const metadata = actions.get(action)?.(event);
+      if (event.guildId !== guildId || !isSnowflake(guildId) ||
+          !isSnowflake(interactionId) ||
+          (actorUserId !== null && !isSnowflake(actorUserId)) ||
+          (channelId !== null && !isSnowflake(channelId)) ||
+          (targetUserId !== null && !isSnowflake(targetUserId)) ||
+          (teamId !== null && !(typeof teamId === 'string' && uuidPattern.test(teamId))) ||
+          typeof result !== 'string' || !Object.hasOwn(summaries, result) || !metadata) {
+        logger.warn('Evento de auditoria descartado por dados inválidos.');
+        return;
+      }
+
+      record = {
+        id: randomBytes(16).toString('base64url'),
+        occurredAt: new Date().toISOString(),
+        guildId, interactionId, actorUserId, channelId, targetUserId, teamId, action, origin, result,
+        reason: reasons[result],
+        metadata,
+      };
+      const { changes } = insert.run(
+        record.id, record.occurredAt, record.guildId, record.interactionId, record.actorUserId,
+        record.channelId, record.targetUserId, record.teamId, record.action, record.origin, record.result,
+        record.reason, JSON.stringify(record.metadata),
+      );
+      if (changes === 0) return;
+    } catch {
+      logger.error('Falha ao gravar o evento de auditoria no SQLite.');
+      return;
+    }
+
+    summaries[record.result]();
+    if (!logChannelId) return;
+
+    try {
+      const signal = AbortSignal.timeout(5_000);
+      const channel = await rest.get(Routes.channel(logChannelId), { signal });
+      if (channel?.id !== logChannelId || channel.guild_id !== guildId || channel.type !== ChannelType.GuildText) {
+        logger.warn('Canal de auditoria inválido para o servidor configurado. Registro preservado no SQLite.');
+        return;
+      }
+
+      // O envio passa pela validação das permissões efetivas na API do Discord.
+      await rest.post(Routes.channelMessages(logChannelId), { body: auditLogMessage(record), signal });
+    } catch {
+      logger.warn('Canal de auditoria indisponível ou sem permissão de envio. Registro preservado no SQLite.');
+    }
+  };
+}
