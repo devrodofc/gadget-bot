@@ -9,6 +9,8 @@ import { createTeamCreationService } from './modules/teams/creation.js';
 import { createTeamQueries } from './modules/teams/queries.js';
 import { createTeamParticipation } from './modules/teams/participation.js';
 import { createTeamInvites } from './modules/teams/invites.js';
+import { createTeamManagement } from './modules/teams/management.js';
+import { createManagementHandler } from './interactions/team-management.js';
 import { createAuditService } from './services/audit.js';
 import { logger } from './services/logger.js';
 
@@ -54,7 +56,7 @@ async function shutdown() {
 
 async function start() {
   try {
-    const recordAudit = createAuditService(database, { rest: client.rest, guildId, logChannelId, commands });
+    const recordAudit = createAuditService(database, { rest: client.rest, guildId, logChannelId, commands, adminUserIds });
     const publisher = new REST({ version: '10', retries: 0 }).setToken(token);
     const teamPanel = createTeamPanelService(database, { client, publisher, guildId, channelId: teamPanelChannelId });
     const teamCreation = createTeamCreationService(database, {
@@ -63,6 +65,8 @@ async function start() {
     const teamQueries = createTeamQueries(database, { rest: client.rest, guildId });
     const participation = createTeamParticipation(database, { writer: publisher, guildId });
     const teamInvites = createTeamInvites(database, { rest: client.rest, guildId });
+    const management = createTeamManagement(database, { rest: client.rest, guildId, recruitmentRoleIds });
+    const teamManagement = createManagementHandler({ management, participation, recordAudit });
     const handleParticipation = createParticipationHandler({ participation, teamQueries, recordAudit });
     logger.info('Banco SQLite inicializado. Conectando ao Discord.');
     process.on('SIGINT', shutdown);
@@ -82,7 +86,7 @@ async function start() {
     client.on(Events.InteractionCreate, (interaction) => {
       if (stopping) return;
       const task = handleInteraction(interaction, guildId, commands, recordAudit, {
-        adminUserIds, teamPanel, teamCreation, teamQueries, handleParticipation, participation, teamInvites, inviteWriter: publisher,
+        adminUserIds, teamPanel, teamCreation, teamQueries, handleParticipation, participation, teamInvites, inviteWriter: publisher, teamManagement,
       })
         .catch(() => logger.error('Falha operacional ao tratar uma interação.'))
         .finally(() => pending.delete(task));

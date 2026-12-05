@@ -10,6 +10,7 @@ import { participationPrefix } from '../modules/teams/participation.js';
 import { isPrivateTeamMessage } from './team-participation.js';
 import { invitePrefix } from '../modules/teams/invites.js';
 import { handleInviteButton, myTeamOrInvites } from './team-invites.js';
+import { managementPrefix } from '../modules/teams/management.js';
 
 async function navigateTeams(interaction, teamQueries, recordAudit) {
   const [owner, value, extra] = interaction.customId.slice(teamPagePrefix.length).split(':');
@@ -49,6 +50,7 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
 
   if (interaction.isModalSubmit?.()) {
     if (interaction.customId === teamFormId) await handleTeamCreation(interaction, context, recordAudit);
+    else if (interaction.customId.startsWith(managementPrefix)) await context.teamManagement.respond(interaction, true);
     return;
   }
 
@@ -57,6 +59,10 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
   let commandPath;
   let button;
   if (isButton) {
+    if (interaction.customId.startsWith(managementPrefix)) {
+      await context.teamManagement.respond(interaction);
+      return;
+    }
     if (interaction.customId.startsWith(invitePrefix)) {
       await handleInviteButton(interaction, context, recordAudit, invitePrefix);
       return;

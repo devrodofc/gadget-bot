@@ -31,8 +31,8 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
   const count = database.prepare('SELECT COUNT(*) AS total FROM team_members WHERE guild_id = ? AND team_id = ?');
   const reserved = database.prepare("SELECT COUNT(*) AS total FROM team_participation_operations WHERE guild_id = ? AND team_id = ? AND kind = 'join'");
   const reserve = database.prepare(`
-    INSERT INTO team_participation_operations (id, guild_id, user_id, team_id, role_id, kind, state, started_at, invite_id)
-    VALUES (?, ?, ?, ?, ?, ?, 'applying', ?, ?)
+    INSERT INTO team_participation_operations (id, guild_id, user_id, team_id, role_id, kind, state, started_at, invite_id, actor_id, removal_reason)
+    VALUES (?, ?, ?, ?, ?, ?, 'applying', ?, ?, ?, ?)
   `);
   const release = database.prepare('DELETE FROM team_participation_operations WHERE id = ?');
   const review = database.prepare("UPDATE team_participation_operations SET state = 'needs_review', discord_confirmed_at = ? WHERE id = ?");
@@ -55,13 +55,16 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
     }
   }
 
-  function check(kind, serverId, userId, teamId, joinedAt, invite) {
+  function check(kind, serverId, userId, teamId, joinedAt, invite, leadership) {
     if (serverId !== guildId || !isSnowflake(userId) || !isTeamId(teamId)) return { reason: 'invalid_participant' };
     const team = findTeam.get(guildId, teamId);
     if (team?.state !== 'active' || !isSnowflake(team.role_id) || team.role_id === guildId) return { reason: 'team_unavailable' };
     if (pending.get(guildId, userId)) return { reason: 'participation_pending' };
     const member = membership.get(guildId, userId);
     if (kind === 'leave') {
+      if (leadership && (team.leader_id !== leadership.actor || team.leadership_version !== leadership.version)) {
+        return { reason: 'leadership_changed' };
+      }
       if (member?.team_id !== teamId) return { reason: 'not_member' };
       if (team.leader_id === userId) return { reason: 'leader_cannot_leave' };
       if (joinedAt !== undefined && member.joined_at !== joinedAt) return { reason: 'stale_confirmation' };
@@ -88,7 +91,7 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
     return { result: 'failure', reason: 'participation_review', operationId: id };
   }
 
-  async function change(kind, serverId, userId, teamId, joinedAt, inviteId = null) {
+  async function change(kind, serverId, userId, teamId, joinedAt, inviteId = null, leadership) {
     const operation = transaction(() => {
       let invite;
       const timestamp = new Date(clock()).toISOString();
@@ -104,10 +107,11 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
           return { reason: 'invite_expired', teamId };
         }
       }
-      const checked = check(kind, serverId, userId, teamId, joinedAt, invite);
+      const checked = check(kind, serverId, userId, teamId, joinedAt, invite, leadership);
       if (checked.reason) return { ...checked, teamId };
       const id = randomUUID();
-      reserve.run(id, guildId, userId, teamId, checked.team.role_id, kind, timestamp, inviteId);
+      reserve.run(id, guildId, userId, teamId, checked.team.role_id, kind, timestamp, inviteId, leadership?.actor ?? userId,
+        kind === 'leave' ? (leadership ? 'expelled' : 'voluntary_leave') : null);
       return { ...checked, id };
     });
     if (operation.reason) return { result: 'denied', ...operation };
@@ -145,10 +149,11 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
           if (inviteId && updateInvite.run('ACCEPTED', confirmedAt, inviteId).changes !== 1) throw new Error('Convite indisponível.');
           cancelInvites.run(confirmedAt, guildId, userId);
         } else {
-          if (current.leader_id === userId || remove.run(guildId, userId, teamId, operation.joinedAt).changes !== 1) {
+          if ((leadership && (current.leader_id !== leadership.actor || current.leadership_version !== leadership.version)) ||
+              current.leader_id === userId || remove.run(guildId, userId, teamId, operation.joinedAt).changes !== 1) {
             throw new Error('Vínculo alterado.');
           }
-          cooldown = cooldowns.apply(guildId, userId, 'voluntary_leave', now);
+          cooldown = cooldowns.apply(guildId, userId, leadership ? 'expelled' : 'voluntary_leave', now);
         }
         touch.run(confirmedAt, guildId, teamId);
         if (release.run(id).changes !== 1) throw new Error('Reserva indisponível.');
@@ -161,6 +166,8 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
 
   return {
     previewLeave: (serverId, userId, teamId) => check('leave', serverId, userId, teamId),
+    expel: (serverId, actor, userId, teamId, version, joinedAt) =>
+      change('leave', serverId, userId, teamId, joinedAt, null, { actor, version }),
     join: (serverId, userId, teamId) => change('join', serverId, userId, teamId),
     acceptInvite: (serverId, userId, inviteId) => isTeamId(inviteId)
       ? change('join', serverId, userId, undefined, undefined, inviteId)

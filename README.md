@@ -79,7 +79,7 @@ Para validar, abra **Minha equipe** com uma conta participante e outra sem equip
 ## Participação e cooldown
 
 - **Buscar equipes** permite entrada voluntária em equipes ativas, abertas e com vaga. O bot verifica novamente a capacidade, o vínculo, o cooldown e as operações pendentes a cada clique. Vagas reservadas aparecem como indisponíveis enquanto a ocupação mostra apenas os integrantes confirmados.
-- Em **Minha equipe**, integrantes comuns podem confirmar ou cancelar a saída em privado. A confirmação vale cinco minutos, é vinculada à conta que abriu a mensagem e perde a validade ao ser usada, cancelada, substituída ou quando o bot reinicia. O líder precisa aguardar as funções de transferência de liderança e exclusão.
+- Em **Minha equipe**, integrantes comuns podem confirmar ou cancelar a saída em privado. A confirmação vale cinco minutos, é vinculada à conta que abriu a mensagem e perde a validade ao ser usada, cancelada, substituída ou quando o bot reinicia. O líder pode transferir a liderança antes de usar a saída voluntária como integrante comum.
 - Depois que o Discord confirma a retirada do cargo, o SQLite remove o vínculo e inicia o cooldown na mesma transação. A duração é de 24 horas corridas em UTC, com o término exibido no horário de Brasília. A restrição se aplica exclusivamente à entrada voluntária. Criar uma equipe, buscar equipes e abrir **Minha equipe** continuam disponíveis.
 
 O bot usa o cargo existente da equipe para conceder e revogar o acesso. Essas duas operações usam a permissão **Gerenciar cargos** e a hierarquia já exigidas na criação. A auditoria registra entradas, saídas, cooldowns, tentativas bloqueadas e falhas. [Operações de cargos de integrantes](https://docs.discord.com/developers/resources/guild#add-guild-member-role)
@@ -121,6 +121,23 @@ O aceite preserva a capacidade e o vínculo único por servidor, mesmo quando ig
 A migração `006_team_invites.sql` cria `team_invites` e vincula operações de participação a um convite quando aplicável. Se a atribuição do cargo ficar incerta, o convite permanece pendente e vinculado à reserva. Use a recuperação da Sprint 06 para reconciliar o cargo com o vínculo no SQLite antes de liberar a reserva. Se um aceite foi reservado antes da expiração, a conclusão dessa operação usa a validade já verificada. Novos aceites são recusados a partir do horário de expiração.
 
 Para a validação conjunta no servidor de testes, execute `npm run deploy:commands` e `npm start` com o painel já publicado. Confira `/equipe convidar` na seção **Líderes** do `/help` com uma conta líder e com uma sem liderança. Envie um convite em equipe fechada, verifique a DM e tente novamente com DMs bloqueadas usando outro destinatário. Abra **Minha equipe** para aceitar com uma conta em cooldown ou recusar, e confira a ocupação, os estados dos convites e a auditoria. [Mensagens privadas na API do Discord](https://docs.discord.com/developers/resources/user#create-dm)
+
+## Gerenciamento pelo líder
+
+Os comandos de gerenciamento usam a liderança registrada no SQLite e aparecem em **Líderes** no `/help`. A migração `007_team_leadership.sql` versiona a liderança e guarda o responsável e o motivo da restrição nas reservas de remoção. Formulários e confirmações são privados, vinculados à conta e ao canal, expiram em cinco minutos e são de uso único. Uma transferência invalida solicitações de gerenciamento abertas sob a liderança anterior.
+
+- `/equipe recrutamento status:Aberto|Fechado` controla a entrada voluntária. O fechamento aguarda a resolução de entradas voluntárias já reservadas. Integrantes e convites permanecem válidos.
+- `/equipe editar` carrega a descrição e os cargos profissionais ainda elegíveis conforme `DISCORD_TEAM_RECRUITMENT_ROLE_IDS`. Deixe os campos vazios para remover o conteúdo correspondente.
+- `/equipe expulsar membro:@Usuário motivo:Motivo` exige confirmação. Depois de o Discord confirmar a retirada do cargo, o SQLite remove o vínculo e aplica a restrição de 24 horas à entrada voluntária. O motivo fica no histórico de auditoria.
+- `/equipe transferir-lideranca membro:@Usuário` exige confirmação e aguarda as operações de participação pendentes da equipe. Mantém ambos como integrantes, preserva cargo e canais e cancela os convites pendentes emitidos pelo líder anterior.
+
+### Auditoria e recuperação
+
+Uma expulsão concluída publica um registro no canal privado de auditoria com notificações limitadas aos IDs de `DISCORD_ADMIN_USER_IDS` (até 100 por mensagem). Para essa publicação, o canal precisa negar explicitamente **Ver canal** a `@everyone`. Confirme também que as substituições de permissões para outros cargos e membros restringem a leitura a pessoas autorizadas. Se a privacidade não for confirmada ou o envio falhar, a auditoria local permanece disponível. [Menções permitidas no Discord](https://docs.discord.com/developers/resources/message#allowed-mentions-object)
+
+Uma expulsão incerta mantém a reserva e o vínculo original. Siga a recuperação descrita em **Migração 005 e recuperação** para conferir o cargo real antes de liberar a reserva. Para reverter a tentativa, restaure somente o cargo registrado caso ele tenha sido removido e confirme que o vínculo foi preservado. Consulte `actor_id` e `removal_reason` na reserva para identificar a operação.
+
+Na validação conjunta das Sprints 06 a 09, registre os comandos no servidor de testes e inicie o bot para aplicar a migração. Confira o formulário com valores preenchidos, teste cancelamento e confirmação da expulsão, e verifique a restrição de 24 horas e os destinatários da notificação. Depois de transferir a liderança, confira o `/help` de ambas as contas, os convites pendentes e uma confirmação que o antigo líder deixou aberta.
 
 ## Criação de equipes
 
@@ -216,3 +233,7 @@ Os testes usam bancos em memória ou arquivos temporários e simulam a API do Di
 | `/help` | Membros | Exibe os comandos disponíveis do bot GADGET em uma resposta privada. |
 | `/admin painel publicar` | Administradores | Publica ou atualiza o painel de equipes no canal configurado. |
 | `/equipe convidar membro:@Usuário` | Líderes | Convida um membro para sua equipe. |
+| `/equipe recrutamento status` | Líderes | Altera o estado do recrutamento para Aberto ou Fechado. |
+| `/equipe editar` | Líderes | Edita as informações e funções procuradas. |
+| `/equipe expulsar membro:@Usuário motivo:Motivo` | Líderes | Remove um integrante da equipe. |
+| `/equipe transferir-lideranca membro:@Usuário` | Líderes | Transfere a liderança para outro integrante. |

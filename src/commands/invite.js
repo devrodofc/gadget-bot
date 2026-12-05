@@ -4,13 +4,25 @@ import { inviteMessages } from '../modules/teams/invites.js';
 import { participationMessages } from '../modules/teams/participation.js';
 import { invitationDM } from '../templates/team-invites.js';
 
+const { Subcommand, User, String: Text } = ApplicationCommandOptionType;
+const memberOption = { name: 'membro', type: User, description: 'Integrante da equipe.', required: true };
+
 export const inviteCommand = {
   name: 'equipe', category: 'leaders', requiredPermissions: 0n, requiresTeamLeader: true,
   description: 'Comandos da equipe.',
   options: [{ name: 'convidar', type: ApplicationCommandOptionType.Subcommand, description: 'Convida um membro para sua equipe.',
-    options: [{ name: 'membro', type: ApplicationCommandOptionType.User, description: 'Pessoa que receberá o convite.', required: true }] }],
+    options: [{ name: 'membro', type: ApplicationCommandOptionType.User, description: 'Pessoa que receberá o convite.', required: true }] },
+  { name: 'recrutamento', type: Subcommand, description: 'Altera o estado do recrutamento.', options: [
+    { name: 'status', type: Text, description: 'Estado do recrutamento.', required: true,
+      choices: [{ name: 'Aberto', value: 'open' }, { name: 'Fechado', value: 'closed' }] },
+  ] },
+  { name: 'editar', type: Subcommand, description: 'Edita as informações e funções procuradas.' },
+  { name: 'expulsar', type: Subcommand, description: 'Remove um integrante da equipe.', options: [memberOption,
+    { name: 'motivo', type: Text, description: 'Motivo da expulsão.', required: true, max_length: 250 }] },
+  { name: 'transferir-lideranca', type: Subcommand, description: 'Transfere a liderança para outro integrante.', options: [memberOption] }],
 
-  async execute(interaction, _commands, { teamInvites, inviteWriter, recordAudit }) {
+  async execute(interaction, _commands, { teamInvites, inviteWriter, recordAudit, teamManagement }) {
+    if (interaction.options.getSubcommand() !== 'convidar') return teamManagement.command(interaction);
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const leader = interaction.user.id;
     const target = interaction.options.getUser('membro', true).id;

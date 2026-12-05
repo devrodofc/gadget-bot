@@ -5,6 +5,8 @@ import { formatTimestamp } from './brasilia-time.js';
 import { participationMessages } from '../modules/teams/participation.js';
 import { cooldownLabels } from '../modules/teams/cooldowns.js';
 import { inviteMessages } from '../modules/teams/invites.js';
+import { managementMessages } from '../modules/teams/management.js';
+import { safeText } from './team-queries.js';
 
 const styles = {
   success: { title: '✅ Comando executado', color: 0x2e7d32 },
@@ -34,7 +36,7 @@ const inviteTitles = {
   'team.invite.expire': '⌛ Convite expirado',
 };
 
-export function auditLogMessage(record) {
+export function auditLogMessage(record, administrators = []) {
   const { title, color } = styles[record.result];
   const button = panelActions.get(record.metadata.buttonId);
   const created = record.action === 'team.create' && record.result === 'success';
@@ -43,20 +45,31 @@ export function auditLogMessage(record) {
   const invitation = record.action.startsWith('team.invite.');
   const inviteTitle = record.result === 'success' || ['team.invite.expire', 'team.invite.delivery'].includes(record.action)
     ? inviteTitles[record.action] : undefined;
-  const heading = created ? '✅ Equipe criada' : participated || inviteTitle || (button && record.result === 'success' ? '🔘 Botão acionado' : title);
+  const managementTitle = record.result === 'success' && ({
+    'team.manage.recruitment': `✅ Recrutamento ${record.metadata.recruitment === 'open' ? 'aberto' : 'fechado'}`,
+    'team.manage.edit': '✅ Informações da equipe alteradas',
+    'team.manage.expel': '⚠️ Integrante expulso',
+    'team.manage.transfer': '👑 Liderança transferida',
+  })[record.action];
+  const expelled = record.action === 'team.manage.expel' && record.result === 'success';
+  const notices = expelled ? administrators : [];
+  const heading = created ? '✅ Equipe criada' : participated || inviteTitle || managementTitle || (button && record.result === 'success' ? '🔘 Botão acionado' : title);
   const details = [
     ['Responsável', record.actorUserId && userMention(record.actorUserId)],
     ['Canal', record.channelId && channelMention(record.channelId)],
     ['Comando', record.metadata.command && `/${record.metadata.command}`],
     ['Botão', record.metadata.navigation ? `${button?.label} (paginação)` : button?.label],
     ['Resultado', outcomes[record.metadata.outcome]],
-    [invitation ? 'Convidado' : 'Usuário afetado', record.targetUserId && (invitation ? userMention(record.targetUserId) : record.targetUserId)],
-    ['Equipe', (created || participated || invitation) && name],
+    [invitation ? 'Convidado' : expelled ? 'Integrante' : record.action === 'team.manage.transfer' ? 'Novo líder' : 'Usuário afetado',
+      record.targetUserId && (invitation || managementTitle ? userMention(record.targetUserId) : record.targetUserId)],
+    ['Equipe', (created || participated || invitation || managementTitle) && name],
     ['Convites expirados', record.metadata.count],
     ['Integrantes', participated && capacity && `${occupied}/${capacity}`],
     ['Recrutamento', created && recruitmentLabels[record.metadata.recruitment]],
-    ['Equipe afetada', !(created || ((participated || invitation) && name)) && record.teamId],
-    ['Motivo', cooldown ? cooldownLabels[cooldown.reason] : inviteMessages[record.reason] ?? reasons[record.reason] ?? participationMessages[record.reason] ?? creationMessages[record.reason]],
+    ['Equipe afetada', !(created || ((participated || invitation || managementTitle) && name)) && record.teamId],
+    ['Motivo', expelled && record.metadata.motive ? safeText(record.metadata.motive, 500) : cooldown ? cooldownLabels[cooldown.reason] : managementMessages[record.reason] ?? inviteMessages[record.reason] ?? reasons[record.reason] ?? participationMessages[record.reason] ?? creationMessages[record.reason]],
+    ['Cooldown', expelled && '24 horas'],
+    ['Administradores', notices.length && notices.map(userMention).join(' ')],
     ['Término', cooldown && formatTimestamp(cooldown.expires_at)],
   ].filter(([, value]) => value)
     .map(([name, value]) => `**${name}:** ${value}`)
@@ -72,7 +85,7 @@ export function auditLogMessage(record) {
 
   return {
     flags: MessageFlags.IsComponentsV2,
-    allowed_mentions: { parse: [], users: [], roles: [], replied_user: false },
+    allowed_mentions: { parse: [], users: notices, roles: [], replied_user: false },
     components: [container.toJSON()],
     nonce: record.id,
     enforce_nonce: true,

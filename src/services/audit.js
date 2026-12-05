@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { ChannelType, Routes } from 'discord.js';
+import { ChannelType, OverwriteType, PermissionFlagsBits, Routes } from 'discord.js';
 import { commandEntries } from '../commands/command-paths.js';
 import { isSnowflake } from '../config/env.js';
 import { creationMessages, normalizeTeamName, recruitmentLabels, teamChannels } from '../modules/teams/creation-rules.js';
 import { panelActions } from '../modules/teams/panel-actions.js';
 import { inviteMessages } from '../modules/teams/invites.js';
+import { cleanMotive, managementMessages } from '../modules/teams/management.js';
 import { cooldownLabels } from '../modules/teams/cooldowns.js';
 import { isTeamId, participationMessages } from '../modules/teams/participation.js';
 import { auditLogMessage } from '../templates/audit-log.js';
@@ -47,9 +48,21 @@ function participationMetadata({ action, origin, result, metadata }) {
   }
 }
 
-export function createAuditService(database, { rest, guildId, logChannelId, commands }) {
+export function createAuditService(database, { rest, guildId, logChannelId, commands, adminUserIds = [] }) {
+  const admins = [...new Set(adminUserIds.filter(isSnowflake))].slice(0, 100);
   const commandNames = new Set(commands.flatMap((command) => commandEntries(command).map(({ path }) => path)));
   const actions = new Map([
+    ...['recruitment', 'edit', 'expel', 'transfer', 'invalid'].map((kind) => [`team.manage.${kind}`, ({ origin, result, metadata }) => {
+      if (!['slash_command', 'modal', 'button'].includes(origin) || !metadata) return;
+      const { name, motive, reason, recruitment, operationId } = metadata;
+      return {
+        ...(typeof name === 'string' && normalizeTeamName(name)?.name === name ? { name } : {}),
+        ...(kind === 'expel' && result === 'success' && cleanMotive(motive) ? { motive: cleanMotive(motive) } : {}),
+        ...(['open', 'closed'].includes(recruitment) ? { recruitment } : {}),
+        ...(Object.hasOwn(managementMessages, reason) || Object.hasOwn(participationMessages, reason) || Object.hasOwn(creationMessages, reason) ? { reason } : {}),
+        ...(isTeamId(operationId) ? { operationId } : {}),
+      };
+    }]),
     ...['send', 'delivery', 'accept', 'decline', 'expire', 'list'].map((kind) => [`team.invite.${kind}`, ({ origin, metadata }) => {
       if (!['button', 'slash_command'].includes(origin) || !metadata) return;
       const { inviteId, name, reason, operationId, count } = metadata;
@@ -160,7 +173,13 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
       }
 
       // O envio passa pela validação das permissões efetivas na API do Discord.
-      await rest.post(Routes.channelMessages(logChannelId), { body: auditLogMessage(record), signal });
+      const expulsion = record.action === 'team.manage.expel' && record.result === 'success';
+      if (expulsion && !channel.permission_overwrites?.some(({ id, type, deny }) => id === guildId && type === OverwriteType.Role &&
+          (BigInt(deny) & PermissionFlagsBits.ViewChannel) !== 0n)) {
+        logger.warn('Canal privado de auditoria não confirmado. Expulsão registrada somente no SQLite.');
+        return;
+      }
+      await rest.post(Routes.channelMessages(logChannelId), { body: auditLogMessage(record, expulsion ? admins : []), signal });
     } catch {
       logger.warn('Canal de auditoria indisponível ou sem permissão de envio. Registro preservado no SQLite.');
     }

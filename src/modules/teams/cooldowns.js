@@ -1,6 +1,6 @@
 const dayMs = 24 * 60 * 60 * 1000;
 
-export const cooldownLabels = { voluntary_leave: 'Saída voluntária da equipe' };
+export const cooldownLabels = { voluntary_leave: 'Saída voluntária da equipe', expelled: 'Expulsão da equipe' };
 
 export function createTeamCooldowns(database) {
   const active = database.prepare(`
