@@ -12,6 +12,8 @@ export function readConfig(env = process.env) {
   const logChannelId = env.DISCORD_LOG_CHANNEL_ID?.trim();
   const teamPanelChannelId = env.DISCORD_TEAM_PANEL_CHANNEL_ID?.trim();
   const adminUserIds = env.DISCORD_ADMIN_USER_IDS?.trim().split(',').map((id) => id.trim()).filter(Boolean) ?? [];
+  const recruitmentRoleIds = [...new Set(env.DISCORD_TEAM_RECRUITMENT_ROLE_IDS?.split(',')
+    .map((id) => id.trim()).filter(Boolean))];
   const invalid = [];
 
   if (!token || /\s/.test(token)) invalid.push('DISCORD_TOKEN');
@@ -26,6 +28,9 @@ export function readConfig(env = process.env) {
   if (logChannelId && !isSnowflake(logChannelId)) invalid.push('DISCORD_LOG_CHANNEL_ID');
   if (adminUserIds.some((id) => !isSnowflake(id))) invalid.push('DISCORD_ADMIN_USER_IDS');
   if (teamPanelChannelId && !isSnowflake(teamPanelChannelId)) invalid.push('DISCORD_TEAM_PANEL_CHANNEL_ID');
+  if (recruitmentRoleIds.length > 25 || recruitmentRoleIds.some((id) => !isSnowflake(id))) {
+    invalid.push('DISCORD_TEAM_RECRUITMENT_ROLE_IDS');
+  }
 
   if (invalid.length > 0) {
     throw new Error(`Variáveis de ambiente ausentes ou inválidas (${invalid.join(', ')}).`);
@@ -36,5 +41,6 @@ export function readConfig(env = process.env) {
     adminUserIds: [...new Set(adminUserIds)],
     ...(logChannelId ? { logChannelId } : {}),
     ...(teamPanelChannelId ? { teamPanelChannelId } : {}),
+    ...(recruitmentRoleIds.length ? { recruitmentRoleIds } : {}),
   };
 }

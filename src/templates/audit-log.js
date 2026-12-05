@@ -1,5 +1,6 @@
 import { channelMention, ContainerBuilder, MessageFlags, userMention } from 'discord.js';
 import { panelActions } from '../modules/teams/panel-actions.js';
+import { creationMessages, recruitmentLabels } from '../modules/teams/creation-rules.js';
 
 const styles = {
   success: { title: '✅ Comando executado', color: 0x2e7d32 },
@@ -37,7 +38,8 @@ function formatTimestamp(occurredAt) {
 export function auditLogMessage(record) {
   const { title, color } = styles[record.result];
   const button = panelActions.get(record.metadata.buttonId);
-  const heading = button && record.result === 'success' ? '🔘 Botão acionado' : title;
+  const created = record.action === 'team.create' && record.result === 'success';
+  const heading = created ? '✅ Equipe criada' : button && record.result === 'success' ? '🔘 Botão acionado' : title;
   const details = [
     ['Responsável', record.actorUserId && userMention(record.actorUserId)],
     ['Canal', record.channelId && channelMention(record.channelId)],
@@ -45,8 +47,10 @@ export function auditLogMessage(record) {
     ['Botão', button?.label],
     ['Resultado', outcomes[record.metadata.outcome]],
     ['Usuário afetado', record.targetUserId],
-    ['Equipe afetada', record.teamId],
-    ['Motivo', reasons[record.reason]],
+    ['Equipe', created && record.metadata.name],
+    ['Recrutamento', created && recruitmentLabels[record.metadata.recruitment]],
+    ['Equipe afetada', !created && record.teamId],
+    ['Motivo', reasons[record.reason] ?? creationMessages[record.reason]],
   ].filter(([, value]) => value)
     .map(([name, value]) => `**${name}:** ${value}`)
     .join('\n');

@@ -12,7 +12,7 @@ JavaScript com ES Modules, Node.js 24.23.0 LTS, npm 11.21.3, Git 2.56.1, discord
 - `src/config/` valida as variáveis de ambiente.
 - `src/database/` abre o SQLite e aplica migrações versionadas.
 - `src/interactions/` autoriza e encaminha as interações de slash commands.
-- `src/modules/teams/` reúne as ações do painel, a publicação e o vínculo com a mensagem ativa.
+- `src/modules/teams/` reúne o painel, as regras de criação, a persistência e a recuperação de equipes.
 - `src/services/` contém o registro de comandos, o serviço de auditoria e os logs operacionais.
 - `src/templates/` renderiza o painel de equipes e os registros de auditoria para o Discord.
 - `src/index.js` conecta o bot ao Gateway.
@@ -46,6 +46,7 @@ Preencha o `.env` em um editor local.
 | `DISCORD_LOG_CHANNEL_ID` | Opcional. ID do canal de texto privado de auditoria no servidor de testes. |
 | `DISCORD_ADMIN_USER_IDS` | IDs das contas autorizadas a administrar o bot, separados por vírgulas. Com o Modo desenvolvedor ativo, use **Copiar ID do usuário** no menu de cada conta. Uma lista vazia bloqueia a administração. |
 | `DISCORD_TEAM_PANEL_CHANNEL_ID` | ID do canal de texto do servidor de testes destinado ao painel público de equipes. |
+| `DISCORD_TEAM_RECRUITMENT_ROLE_IDS` | Opcional. Até 25 IDs de cargos profissionais do servidor de testes, separados por vírgulas. |
 
 Mantenha o token no ambiente local e fora do Git. Confirme que `DISCORD_GUILD_ID` aponta para o servidor de testes onde o bot está instalado. Deixe **Interactions Endpoint URL** em branco no Developer Portal para receber as interações pelo Gateway. [Discord Developer Portal](https://discord.com/developers/applications)
 
@@ -62,11 +63,46 @@ O script cria ou atualiza por nome os comandos da aplicação exclusivamente no 
 1. Crie manualmente um canal de texto no servidor de testes e confirme que o bot já pode visualizá-lo e enviar mensagens. Preencha `DISCORD_TEAM_PANEL_CHANNEL_ID` no `.env` existente.
 2. Preencha `DISCORD_ADMIN_USER_IDS`, execute `npm run deploy:commands` e inicie com `npm start`. A lista é verificada na execução e no `/help`, independentemente dos cargos do Discord. O seletor de comandos do Discord pode mostrar o comando antes de o bot verificar o usuário.
 3. Com uma conta da lista, execute `/admin painel publicar`. Confira a Central de Equipes no canal configurado e a confirmação privada. Execute o comando novamente para confirmar que a própria mensagem é atualizada.
-4. Clique em **Criar equipe**, **Minha equipe** e **Buscar equipes**. Cada botão confirma em privado que a função está em desenvolvimento. Reinicie o bot e teste os botões da mesma mensagem. Com uma conta fora da lista, confirme que o comando administrativo é bloqueado e fica oculto no `/help`.
+4. Clique em **Criar equipe** para abrir o formulário. **Minha equipe** e **Buscar equipes** ainda respondem em privado que estão em desenvolvimento. Reinicie o bot e teste os botões da mesma mensagem. Com uma conta fora da lista, confirme que o comando administrativo é bloqueado e fica oculto no `/help`.
 
 O SQLite guarda um painel ativo por servidor. Se a API confirmar a exclusão da mensagem, o comando publica uma substituta. Ao configurar outro canal e publicar, a mensagem antiga permanece no histórico e seus botões se tornam inativos. Publicações e cliques são registrados na auditoria.
 
 Se o Discord ficar sem confirmar uma criação, o bot mantém uma reserva em `team_panel_publications` para evitar duplicatas. A recuperação exige conferir o canal indicado nessa tabela. Com o bot parado e após o backup, um responsável deve reconciliar o ID da mensagem encontrada com `team_panels` e só então liberar a reserva correspondente. Quando for possível confirmar que o Discord não criou a mensagem, basta liberar a reserva daquele servidor para permitir nova publicação.
+
+## Criação de equipes
+
+**Criar equipe** abre um formulário nativo com nome e recrutamento obrigatórios e descrição opcional. O nome aceita de 3 a 50 caracteres com letras, números, espaços, hífens e sublinhados. Para comparar nomes, o bot ignora caixa, aplica normalização Unicode e reduz espaços consecutivos a um. A descrição aceita até 500 caracteres. **Procurando integrantes** aparece quando existem cargos elegíveis na lista configurada. Esses cargos são preferências de recrutamento e aparecem na confirmação com notificações desativadas. [Componentes de formulário do Discord](https://docs.discord.com/developers/components/reference#string-select)
+
+O bot valida a lista de cargos novamente no envio e rejeita cargos administrativos, gerenciados por integrações ou ausentes no servidor. A equipe começa com o criador como líder e primeiro integrante, com capacidade padrão de seis. O cargo da equipe tem zero permissões globais. A categoria e os quatro canais nascem com as mesmas permissões locais. Proprietários do servidor e membros com **Administrador** podem ignorar a restrição de visualização. [Permissões e sincronização do Discord](https://docs.discord.com/developers/topics/permissions#permission-syncing)
+
+### Permissões do bot e validação no servidor de testes
+
+O cargo do bot precisa estar acima dos cargos que ele cria e ter **Gerenciar cargos** e **Gerenciar canais**. Para definir as permissões locais, também precisa de **Ver canais**, **Enviar mensagens**, **Ler histórico de mensagens**, **Anexar arquivos**, **Inserir links**, **Adicionar reações**, **Conectar** e **Falar** no servidor. Conceda essas permissões ao cargo do bot no servidor de testes. [Criar canal no Discord](https://docs.discord.com/developers/resources/guild#create-guild-channel) · [Hierarquia de cargos](https://support.discord.com/hc/en-us/articles/214836687-Discord-Roles-and-Permissions)
+
+1. Se quiser testar o recrutamento, preencha `DISCORD_TEAM_RECRUITMENT_ROLE_IDS` no `.env` local com IDs de cargos profissionais existentes no servidor de testes. Reinicie com `npm start` para aplicar a migração `004`.
+2. Use **Criar equipe** no painel atual. Preencha o formulário, envie e confira a confirmação privada, o cargo do líder, os quatro canais e a auditoria. Abra os canais pelos links da confirmação.
+3. Confira com uma conta sem o cargo da equipe e sem **Administrador** que a categoria não fica visível. Confirme que o cargo da equipe está abaixo do cargo do bot, sem permissões globais adicionais, e que os canais estão sincronizados com a categoria.
+4. Tente criar uma segunda equipe com o mesmo usuário. Com outra conta, tente reutilizar o nome variando caixa e espaços. Em seguida, reinicie o bot e confirme que os recursos, a associação do líder e as restrições de duplicidade persistem.
+
+### Migração e recuperação
+
+A migração `004_teams.sql` adiciona `teams`, `team_members`, `team_channels` e `team_recruitment_roles`. O SQLite reserva o nome e a associação do líder antes da primeira escrita no Discord. Cada recurso confirmado é gravado pelo ID, e a equipe só fica `active` após atribuir o cargo ao líder. As operações incertas permanecem como `needs_review`. Uma interrupção abrupta pode deixar a etapa em `creating`.
+
+1. Pare todas as instâncias do bot e faça um backup. Consulte a linha de `teams` em `creating` ou `needs_review` e seus IDs em `team_channels`. A coluna `creation_stage` indica a última etapa registrada antes de uma operação.
+2. No servidor de testes, procure o motivo `GADGET equipe <ID interno>` no log de auditoria do Discord com uma conta que já tenha acesso. Compare os IDs com o SQLite para localizar também recursos cuja resposta se perdeu. Use a identidade dos recursos, nunca só o nome, para confirmar que foram criados por essa tentativa.
+3. Revise a categoria antes de removê-la. Remova apenas os canais, a categoria e o cargo comprovadamente criados pela tentativa, nessa ordem. Se a categoria contiver canais adicionados por terceiros ou persistir dúvida sobre um recurso, mantenha a reserva e investigue antes de prosseguir.
+4. Somente após confirmar que a tentativa foi revertida, libere a linha da equipe incompleta. Na raiz do projeto, substitua os dois valores pelos IDs verificados e execute com o bot parado. Os vínculos da tentativa são removidos pelo SQLite, e `audit_logs` mantém seu histórico.
+
+```bash
+node --input-type=module -e '
+  import { DatabaseSync } from "node:sqlite";
+  using db = new DatabaseSync("data/gadget.sqlite", { enableForeignKeyConstraints: true });
+  const [guildId, teamId] = process.argv.slice(1);
+  const result = db.prepare("DELETE FROM teams WHERE guild_id = ? AND id = ? AND state IN (?, ?)")
+    .run(guildId, teamId, "creating", "needs_review");
+  console.log(`Reservas liberadas: ${result.changes}`);
+' ID_DO_SERVIDOR ID_INTERNO_DA_EQUIPE
+```
 
 ## Execução
 

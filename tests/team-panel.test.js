@@ -94,7 +94,7 @@ test('publica, persiste e edita a mesma mensagem após reabrir o banco', async (
   using db = openDatabase(path);
   const { service, rest, post } = panelFixture(t, db);
   assert.equal(service.isActive(buttonInteraction(t)), true);
-  const clickAfterRestart = buttonInteraction(t);
+  const clickAfterRestart = buttonInteraction(t, { customId: 'teams:mine' });
   await handleInteraction(clickAfterRestart, guildId, commands, undefined, { teamPanel: service });
   assert.match(clickAfterRestart.reply.mock.calls[0].arguments[0].content, /em desenvolvimento/);
   assert.deepEqual(await service.publish(guildId), { messageId, outcome: 'updated' });
@@ -197,7 +197,7 @@ test('mudar o canal cria um novo painel e deixa a mensagem anterior no Discord',
   assert.equal(second.service.isActive(buttonInteraction(t, { channelId: anotherId })), true);
 });
 
-test('os três botões respondem em privado e auditam apenas o acionamento', async (t) => {
+test('os três botões roteiam as ações e auditam apenas o acionamento', async (t) => {
   using db = openDatabase(':memory:');
   const { service } = panelFixture(t, db);
   await service.publish(guildId);
@@ -205,15 +205,21 @@ test('os três botões respondem em privado e auditam apenas o acionamento', asy
   const post = t.mock.fn();
   const rest = { get: async () => ({ id: logChannelId, guild_id: guildId, type: ChannelType.GuildText }), post };
   const record = createAuditService(db, { commands, rest, guildId, logChannelId });
+  const teamCreation = { openForm: t.mock.fn() };
   for (const [index, [customId, text]] of [
-    ['teams:create', /criação de equipes/], ['teams:mine', /gerenciamento da sua equipe/], ['teams:browse', /busca de equipes/],
+    ['teams:create', null], ['teams:mine', /gerenciamento da sua equipe/], ['teams:browse', /busca de equipes/],
   ].entries()) {
     const interaction = buttonInteraction(t, { id: `12345678901234562${index}`, customId });
-    await handleInteraction(interaction, guildId, commands, record, { teamPanel: service });
-    const [reply] = interaction.reply.mock.calls[0].arguments;
-    assert.equal(reply.flags, MessageFlags.Ephemeral);
-    assert.match(reply.content, text);
-    assert.match(reply.content, /em desenvolvimento/);
+    await handleInteraction(interaction, guildId, commands, record, { teamPanel: service, teamCreation });
+    if (text) {
+      const [reply] = interaction.reply.mock.calls[0].arguments;
+      assert.equal(reply.flags, MessageFlags.Ephemeral);
+      assert.match(reply.content, text);
+      assert.match(reply.content, /em desenvolvimento/);
+    } else {
+      assert.deepEqual(teamCreation.openForm.mock.calls[0].arguments, [interaction]);
+      assert.equal(interaction.reply.mock.callCount(), 0);
+    }
   }
   const rows = db.prepare('SELECT action, origin, result, metadata FROM audit_logs ORDER BY rowid').all();
   assert.deepEqual(rows.map(({ action, origin, result }) => [action, origin, result]), Array(3).fill(['team_panel.button', 'button', 'success']));

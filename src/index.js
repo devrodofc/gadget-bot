@@ -4,10 +4,11 @@ import { readConfig } from './config/env.js';
 import { openDatabase } from './database/connection.js';
 import { handleInteraction } from './interactions/handle-interaction.js';
 import { createTeamPanelService } from './modules/teams/panel.js';
+import { createTeamCreationService } from './modules/teams/creation.js';
 import { createAuditService } from './services/audit.js';
 import { logger } from './services/logger.js';
 
-const { token, guildId, logChannelId, adminUserIds, teamPanelChannelId } = readConfig();
+const { token, guildId, logChannelId, adminUserIds, teamPanelChannelId, recruitmentRoleIds } = readConfig();
 // O Gateway entrega INTERACTION_CREATE sem exigir intents.
 const client = new Client({ intents: [], allowedMentions: { parse: [] } });
 const pending = new Set();
@@ -52,6 +53,9 @@ async function start() {
     const recordAudit = createAuditService(database, { rest: client.rest, guildId, logChannelId, commands });
     const publisher = new REST({ version: '10', retries: 0 }).setToken(token);
     const teamPanel = createTeamPanelService(database, { client, publisher, guildId, channelId: teamPanelChannelId });
+    const teamCreation = createTeamCreationService(database, {
+      rest: client.rest, writer: publisher, guildId, botUserId: () => client.user?.id, recruitmentRoleIds,
+    });
     logger.info('Banco SQLite inicializado. Conectando ao Discord.');
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
@@ -69,7 +73,7 @@ async function start() {
     });
     client.on(Events.InteractionCreate, (interaction) => {
       if (stopping) return;
-      const task = handleInteraction(interaction, guildId, commands, recordAudit, { adminUserIds, teamPanel })
+      const task = handleInteraction(interaction, guildId, commands, recordAudit, { adminUserIds, teamPanel, teamCreation })
         .catch(() => logger.error('Falha operacional ao tratar uma interação.'))
         .finally(() => pending.delete(task));
       pending.add(task);

@@ -3,9 +3,16 @@ import { commandEntries } from '../commands/command-paths.js';
 import { canUseCommand } from '../commands/permissions.js';
 import { panelActions } from '../modules/teams/panel-actions.js';
 import { logger } from '../services/logger.js';
+import { teamFormId } from '../modules/teams/creation-rules.js';
+import { handleTeamCreation } from './create-team.js';
 
 export async function handleInteraction(interaction, guildId, commands, recordAudit, context = {}) {
   if (interaction.guildId !== guildId) return;
+
+  if (interaction.isModalSubmit?.()) {
+    if (interaction.customId === teamFormId) await handleTeamCreation(interaction, context, recordAudit);
+    return;
+  }
 
   const isButton = interaction.isButton?.();
   let command;
@@ -43,7 +50,8 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
         flags: MessageFlags.Ephemeral,
       });
     } else if (isButton) {
-      await interaction.reply({ content: button.response, flags: MessageFlags.Ephemeral });
+      if (interaction.customId === 'teams:create') await context.teamCreation.openForm(interaction);
+      else await interaction.reply({ content: button.response, flags: MessageFlags.Ephemeral });
       result = 'success';
     } else {
       const operation = await command.execute(interaction, commands, context);

@@ -4,7 +4,6 @@ export const panelActions = new Map([
   ['teams:create', {
     emoji: '➕', label: 'Criar equipe', style: ButtonStyle.Primary,
     description: 'Crie sua própria equipe e convide integrantes.',
-    response: 'A criação de equipes está em desenvolvimento.',
   }],
   ['teams:mine', {
     emoji: '👥', label: 'Minha equipe', style: ButtonStyle.Secondary,

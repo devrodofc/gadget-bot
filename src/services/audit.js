@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { ChannelType, Routes } from 'discord.js';
 import { commandEntries } from '../commands/command-paths.js';
 import { isSnowflake } from '../config/env.js';
+import { creationMessages, normalizeTeamName, recruitmentLabels, teamChannels } from '../modules/teams/creation-rules.js';
 import { panelActions } from '../modules/teams/panel-actions.js';
 import { auditLogMessage } from '../templates/audit-log.js';
 import { logger } from './logger.js';
@@ -21,6 +22,7 @@ const reasons = {
 };
 
 const uuidPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const creationStages = new Set(['reserved', 'role', 'category', ...teamChannels.map(({ purpose }) => purpose), 'assign_role', 'finalize']);
 
 export function createAuditService(database, { rest, guildId, logChannelId, commands }) {
   const commandNames = new Set(commands.flatMap((command) => commandEntries(command).map(({ path }) => path)));
@@ -36,6 +38,23 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
     ['team_panel.button', (event) => {
       const buttonId = event.metadata?.buttonId;
       if (event.origin === 'button' && panelActions.has(buttonId)) return { buttonId };
+    }],
+    ['team.create', ({ origin, result, metadata }) => {
+      if (origin !== 'modal' || !metadata) return;
+      if (result === 'success') {
+        const { name, recruitment } = metadata;
+        if (normalizeTeamName(name)?.name === name && typeof name === 'string' && Object.hasOwn(recruitmentLabels, recruitment)) {
+          return { name, recruitment };
+        }
+      } else if (['denied', 'failure'].includes(result) && Object.hasOwn(creationMessages, metadata.reason)) {
+        const { stage, uncertain, cleanupFailed } = metadata;
+        return {
+          reason: metadata.reason,
+          ...(creationStages.has(stage) ? { stage } : {}),
+          ...(typeof uncertain === 'boolean' ? { uncertain } : {}),
+          ...(typeof cleanupFailed === 'boolean' ? { cleanupFailed } : {}),
+        };
+      }
     }],
   ]);
   const insert = database.prepare(`
@@ -74,7 +93,7 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
         id: randomBytes(16).toString('base64url'),
         occurredAt: new Date().toISOString(),
         guildId, interactionId, actorUserId, channelId, targetUserId, teamId, action, origin, result,
-        reason: action === 'team_panel.button' && result === 'denied' ? 'inactive_panel' : reasons[result],
+        reason: metadata.reason ?? (action === 'team_panel.button' && result === 'denied' ? 'inactive_panel' : reasons[result]),
         metadata,
       };
       const { changes } = insert.run(
