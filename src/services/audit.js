@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { ChannelType, Routes } from 'discord.js';
+import { commandEntries } from '../commands/command-paths.js';
 import { isSnowflake } from '../config/env.js';
+import { panelActions } from '../modules/teams/panel-actions.js';
 import { auditLogMessage } from '../templates/audit-log.js';
 import { logger } from './logger.js';
 
@@ -21,11 +23,19 @@ const reasons = {
 const uuidPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 export function createAuditService(database, { rest, guildId, logChannelId, commands }) {
-  const commandNames = new Set(commands.map(({ name }) => name));
+  const commandNames = new Set(commands.flatMap((command) => commandEntries(command).map(({ path }) => path)));
   const actions = new Map([
     ['command.execute', (event) => {
-      const command = event.metadata?.command;
-      if (event.origin === 'slash_command' && commandNames.has(command)) return { command };
+      const { command, outcome } = event.metadata ?? {};
+      if (event.origin !== 'slash_command' || !commandNames.has(command)) return;
+      if (event.result === 'info' && command === 'admin painel publicar' && ['published', 'updated'].includes(outcome)) {
+        return { command, outcome };
+      }
+      return { command };
+    }],
+    ['team_panel.button', (event) => {
+      const buttonId = event.metadata?.buttonId;
+      if (event.origin === 'button' && panelActions.has(buttonId)) return { buttonId };
     }],
   ]);
   const insert = database.prepare(`
@@ -64,7 +74,7 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
         id: randomBytes(16).toString('base64url'),
         occurredAt: new Date().toISOString(),
         guildId, interactionId, actorUserId, channelId, targetUserId, teamId, action, origin, result,
-        reason: reasons[result],
+        reason: action === 'team_panel.button' && result === 'denied' ? 'inactive_panel' : reasons[result],
         metadata,
       };
       const { changes } = insert.run(

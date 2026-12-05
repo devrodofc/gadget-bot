@@ -13,6 +13,21 @@ test('valida o ambiente e preserva a precisão dos IDs como strings', () => {
     token: env.DISCORD_TOKEN,
     clientId: env.DISCORD_CLIENT_ID,
     guildId: env.DISCORD_GUILD_ID,
+    adminUserIds: [],
+  });
+});
+
+test('valida a lista explícita de administradores e o canal opcional do painel', () => {
+  const first = '123456789012345680';
+  const second = '123456789012345681';
+  const channel = '123456789012345682';
+  const config = readConfig({
+    ...env, DISCORD_ADMIN_USER_IDS: ` ${first}, ${second}, ${first} `, DISCORD_TEAM_PANEL_CHANNEL_ID: ` ${channel} `,
+  });
+  assert.deepEqual(config.adminUserIds, [first, second]);
+  assert.equal(config.teamPanelChannelId, channel);
+  assert.throws(() => readConfig({ ...env, DISCORD_ADMIN_USER_IDS: 'inválido', DISCORD_TEAM_PANEL_CHANNEL_ID: 'inválido' }), {
+    message: 'Variáveis de ambiente ausentes ou inválidas (DISCORD_ADMIN_USER_IDS, DISCORD_TEAM_PANEL_CHANNEL_ID).',
   });
 });
 

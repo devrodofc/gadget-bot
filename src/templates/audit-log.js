@@ -1,4 +1,5 @@
 import { channelMention, ContainerBuilder, MessageFlags, userMention } from 'discord.js';
+import { panelActions } from '../modules/teams/panel-actions.js';
 
 const styles = {
   success: { title: '✅ Comando executado', color: 0x2e7d32 },
@@ -10,7 +11,10 @@ const styles = {
 const reasons = {
   missing_permission: 'Permissão insuficiente',
   execution_failed: 'Falha na execução',
+  inactive_panel: 'Painel inativo',
 };
+
+const outcomes = { published: 'Painel publicado', updated: 'Painel atualizado' };
 
 const dateTime = new Intl.DateTimeFormat('pt-BR', {
   timeZone: 'America/Sao_Paulo',
@@ -32,10 +36,14 @@ function formatTimestamp(occurredAt) {
 
 export function auditLogMessage(record) {
   const { title, color } = styles[record.result];
+  const button = panelActions.get(record.metadata.buttonId);
+  const heading = button && record.result === 'success' ? '🔘 Botão acionado' : title;
   const details = [
     ['Responsável', record.actorUserId && userMention(record.actorUserId)],
     ['Canal', record.channelId && channelMention(record.channelId)],
     ['Comando', record.metadata.command && `/${record.metadata.command}`],
+    ['Botão', button?.label],
+    ['Resultado', outcomes[record.metadata.outcome]],
     ['Usuário afetado', record.targetUserId],
     ['Equipe afetada', record.teamId],
     ['Motivo', reasons[record.reason]],
@@ -45,7 +53,7 @@ export function auditLogMessage(record) {
 
   const container = new ContainerBuilder()
     .setAccentColor(color)
-    .addTextDisplayComponents((text) => text.setContent(`## ${title}`));
+    .addTextDisplayComponents((text) => text.setContent(`## ${heading}`));
   if (details) container.addTextDisplayComponents((text) => text.setContent(details));
 
   container.addSeparatorComponents((separator) => separator.setDivider(true))

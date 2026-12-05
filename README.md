@@ -12,8 +12,9 @@ JavaScript com ES Modules, Node.js 24.23.0 LTS, npm 11.21.3, Git 2.56.1, discord
 - `src/config/` valida as variáveis de ambiente.
 - `src/database/` abre o SQLite e aplica migrações versionadas.
 - `src/interactions/` autoriza e encaminha as interações de slash commands.
+- `src/modules/teams/` reúne as ações do painel, a publicação e o vínculo com a mensagem ativa.
 - `src/services/` contém o registro de comandos, o serviço de auditoria e os logs operacionais.
-- `src/templates/` renderiza os registros de auditoria para o Discord.
+- `src/templates/` renderiza o painel de equipes e os registros de auditoria para o Discord.
 - `src/index.js` conecta o bot ao Gateway.
 - `scripts/` contém o script de registro de comandos.
 - `tests/` contém os testes automatizados.
@@ -43,6 +44,8 @@ Preencha o `.env` em um editor local.
 | `DISCORD_CLIENT_ID` | **Application ID** em **General Information** no Discord Developer Portal. |
 | `DISCORD_GUILD_ID` | ID do servidor de testes. Ative **Modo desenvolvedor** nas configurações avançadas do Discord, clique com o botão direito no servidor e selecione **Copiar ID do servidor**. |
 | `DISCORD_LOG_CHANNEL_ID` | Opcional. ID do canal de texto privado de auditoria no servidor de testes. |
+| `DISCORD_ADMIN_USER_IDS` | IDs das contas autorizadas a administrar o bot, separados por vírgulas. Com o Modo desenvolvedor ativo, use **Copiar ID do usuário** no menu de cada conta. Uma lista vazia bloqueia a administração. |
+| `DISCORD_TEAM_PANEL_CHANNEL_ID` | ID do canal de texto do servidor de testes destinado ao painel público de equipes. |
 
 Mantenha o token no ambiente local e fora do Git. Confirme que `DISCORD_GUILD_ID` aponta para o servidor de testes onde o bot está instalado. Deixe **Interactions Endpoint URL** em branco no Developer Portal para receber as interações pelo Gateway. [Discord Developer Portal](https://discord.com/developers/applications)
 
@@ -53,6 +56,17 @@ npm run deploy:commands
 ```
 
 O script cria ou atualiza por nome os comandos da aplicação exclusivamente no servidor configurado.
+
+## Painel de equipes
+
+1. Crie manualmente um canal de texto no servidor de testes e confirme que o bot já pode visualizá-lo e enviar mensagens. Preencha `DISCORD_TEAM_PANEL_CHANNEL_ID` no `.env` existente.
+2. Preencha `DISCORD_ADMIN_USER_IDS`, execute `npm run deploy:commands` e inicie com `npm start`. A lista é verificada na execução e no `/help`, independentemente dos cargos do Discord. O seletor de comandos do Discord pode mostrar o comando antes de o bot verificar o usuário.
+3. Com uma conta da lista, execute `/admin painel publicar`. Confira a Central de Equipes no canal configurado e a confirmação privada. Execute o comando novamente para confirmar que a própria mensagem é atualizada.
+4. Clique em **Criar equipe**, **Minha equipe** e **Buscar equipes**. Cada botão confirma em privado que a função está em desenvolvimento. Reinicie o bot e teste os botões da mesma mensagem. Com uma conta fora da lista, confirme que o comando administrativo é bloqueado e fica oculto no `/help`.
+
+O SQLite guarda um painel ativo por servidor. Se a API confirmar a exclusão da mensagem, o comando publica uma substituta. Ao configurar outro canal e publicar, a mensagem antiga permanece no histórico e seus botões se tornam inativos. Publicações e cliques são registrados na auditoria.
+
+Se o Discord ficar sem confirmar uma criação, o bot mantém uma reserva em `team_panel_publications` para evitar duplicatas. A recuperação exige conferir o canal indicado nessa tabela. Com o bot parado e após o backup, um responsável deve reconciliar o ID da mensagem encontrada com `team_panels` e só então liberar a reserva correspondente. Quando for possível confirmar que o Discord não criou a mensagem, basta liberar a reserva daquele servidor para permitir nova publicação.
 
 ## Execução
 
@@ -111,3 +125,4 @@ Os testes usam bancos em memória ou arquivos temporários e simulam a API do Di
 | Comando | Categoria | Descrição |
 | --- | --- | --- |
 | `/help` | Membros | Exibe os comandos disponíveis do bot GADGET em uma resposta privada. |
+| `/admin painel publicar` | Administradores | Publica ou atualiza o painel de equipes no canal configurado. |

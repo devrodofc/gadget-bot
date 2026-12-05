@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ApplicationCommandType, ComponentType, MessageFlags, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
+import { ApplicationCommandOptionType, ApplicationCommandType, ComponentType, MessageFlags, PermissionFlagsBits, PermissionsBitField } from 'discord.js';
 import { categories } from '../src/commands/permissions.js';
 import { commands } from '../src/commands/registry.js';
 import { handleInteraction } from '../src/interactions/handle-interaction.js';
 import { deployCommands } from '../src/services/deploy-commands.js';
 
-const [help] = commands;
+const [help, admin] = commands;
 const clientId = '123456789012345678';
 const guildId = '123456789012345679';
 const administrator = new PermissionsBitField(PermissionFlagsBits.Administrator);
+const adminId = '123456789012345681';
 
 function interactionFor(overrides = {}) {
   const replies = [];
@@ -24,20 +25,22 @@ function interactionFor(overrides = {}) {
   return { interaction, replies };
 }
 
-test('o registro contém somente /help com metadados completos', () => {
-  assert.deepEqual(commands.map(({ name }) => name), ['help']);
+test('o registro contém /help e /admin com metadados completos', () => {
+  assert.deepEqual(commands.map(({ name }) => name), ['help', 'admin']);
   assert.deepEqual(Object.values(categories), ['Membros', 'Líderes', 'Administradores']);
   assert.equal(help.category, 'members');
   assert.equal(help.description, 'Exibe os comandos disponíveis do bot GADGET.');
   assert.equal(help.requiredPermissions, 0n);
   assert.equal(typeof help.execute, 'function');
+  assert.equal(admin.category, 'admin');
+  assert.equal(typeof admin.execute, 'function');
 });
 
 test('o registro envia somente definições de slash commands para a rota do servidor configurado', async (t) => {
   const post = t.mock.fn();
   await deployCommands({ post }, { clientId, guildId }, commands);
 
-  assert.equal(post.mock.callCount(), 1);
+  assert.equal(post.mock.callCount(), 2);
   assert.deepEqual(post.mock.calls[0].arguments, [
     `/applications/${clientId}/guilds/${guildId}/commands`,
     {
@@ -49,6 +52,17 @@ test('o registro envia somente definições de slash commands para a rota do ser
       },
     },
   ]);
+  const [route, { body }] = post.mock.calls[1].arguments;
+  assert.equal(route, `/applications/${clientId}/guilds/${guildId}/commands`);
+  assert.equal(body.name, 'admin');
+  assert.equal(body.default_member_permissions, null);
+  const [group] = body.options;
+  assert.equal(group.type, ApplicationCommandOptionType.SubcommandGroup);
+  assert.equal(group.name, 'painel');
+  assert.deepEqual(group.options, [{
+    type: ApplicationCommandOptionType.Subcommand,
+    name: 'publicar', description: 'Publica ou atualiza o painel de equipes.',
+  }]);
 });
 
 test('/help responde com um container privado de Components V2 e três categorias', async () => {
@@ -71,29 +85,33 @@ test('/help responde com um container privado de Components V2 e três categoria
 test('/help incorpora comandos do registro e só lista comandos administrativos para administradores', async () => {
   const restricted = { ...help, name: 'configurar', category: 'admin', description: 'Gerencia configurações.' };
 
-  for (const permissions of [new PermissionsBitField(PermissionFlagsBits.ManageGuild), administrator]) {
-    const { interaction, replies } = interactionFor({ memberPermissions: permissions });
-    await handleInteraction(interaction, guildId, [help, restricted]);
+  for (const allowed of [false, true]) {
+    const { interaction, replies } = interactionFor({
+      user: { id: allowed ? adminId : clientId },
+      memberPermissions: allowed ? new PermissionsBitField() : administrator,
+    });
+    await handleInteraction(interaction, guildId, [...commands, restricted], undefined, { adminUserIds: [adminId] });
     const [container] = replies[0].components;
     const renderedText = container.toJSON().components.map(({ content }) => content).join('\n');
-    assert.equal(renderedText.includes('**/configurar** — Gerencia configurações.'), permissions === administrator);
+    assert.equal(renderedText.includes('**/configurar** — Gerencia configurações.'), allowed);
+    assert.equal(renderedText.includes('**/admin painel publicar** — Publica ou atualiza o painel de equipes.'), allowed);
   }
 });
 
 test('o processamento valida permissões administrativas antes de executar o comando', async (t) => {
   const execute = t.mock.fn();
   const restricted = { ...help, name: 'configurar', category: 'admin', execute };
-  const denied = interactionFor({ commandName: restricted.name, memberPermissions: null });
-  const allowed = interactionFor({ commandName: restricted.name, memberPermissions: administrator });
+  const denied = interactionFor({ commandName: restricted.name, user: { id: clientId }, memberPermissions: administrator });
+  const allowed = interactionFor({ commandName: restricted.name, user: { id: adminId } });
 
-  await handleInteraction(denied.interaction, guildId, [restricted]);
+  await handleInteraction(denied.interaction, guildId, [restricted], undefined, { adminUserIds: [adminId] });
   assert.equal(execute.mock.callCount(), 0);
   assert.deepEqual(denied.replies, [{
     content: 'Você não tem permissão para usar este comando.',
     flags: MessageFlags.Ephemeral,
   }]);
 
-  await handleInteraction(allowed.interaction, guildId, [restricted]);
+  await handleInteraction(allowed.interaction, guildId, [restricted], undefined, { adminUserIds: [adminId] });
   assert.equal(execute.mock.callCount(), 1);
 });
 
