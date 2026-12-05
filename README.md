@@ -137,7 +137,58 @@ Uma expulsão concluída publica um registro no canal privado de auditoria com n
 
 Uma expulsão incerta mantém a reserva e o vínculo original. Siga a recuperação descrita em **Migração 005 e recuperação** para conferir o cargo real antes de liberar a reserva. Para reverter a tentativa, restaure somente o cargo registrado caso ele tenha sido removido e confirme que o vínculo foi preservado. Consulte `actor_id` e `removal_reason` na reserva para identificar a operação.
 
-Na validação conjunta das Sprints 06 a 09, registre os comandos no servidor de testes e inicie o bot para aplicar a migração. Confira o formulário com valores preenchidos, teste cancelamento e confirmação da expulsão, e verifique a restrição de 24 horas e os destinatários da notificação. Depois de transferir a liderança, confira o `/help` de ambas as contas, os convites pendentes e uma confirmação que o antigo líder deixou aberta.
+## Exclusão de equipes
+
+- O líder pode usar **Excluir equipe** em **Minha equipe** ou `/equipe excluir` quando for o único integrante.
+- Uma conta em `DISCORD_ADMIN_USER_IDS` pode usar `/admin equipe excluir equipe:[Equipe] motivo:[Motivo]` com qualquer número de integrantes. Selecione a opção sugerida pelo autocomplete. Ela identifica a equipe pelo ID interno.
+- Os dois caminhos exigem confirmação privada vinculada à conta, ao canal e à equipe. A confirmação expira em cinco minutos e pode ser usada uma vez. Operações pendentes de participação bloqueiam a exclusão.
+- A migração `008_team_deletions.sql` grava a reserva e o progresso por recurso. Enquanto houver uma reserva, a equipe sai das buscas e fica bloqueada para alterações, ingressos e aceites. Os vínculos permanecem até o fim da exclusão.
+- O bot confere os IDs, tipos, vínculos dos canais, permissões e hierarquia do cargo antes de apagar os canais registrados, a categoria e o cargo, nessa ordem. Ao concluir, libera o nome e remove os vínculos e convites da equipe na mesma transação. Cooldowns existentes e registros de auditoria são preservados.
+- A exclusão é irreversível e inclui o conteúdo dos canais apagados. Canais movidos, canais desconhecidos dentro da categoria, cargo com permissões adicionais ou alterações nas permissões locais da equipe podem bloquear a operação para revisão. Durante o processamento, evite alterar os recursos pelo Discord. O serviço verifica a topologia pelo REST e pelo Gateway com a intent não privilegiada **Guilds**. O Discord processa cada remoção separadamente. [Canais ofuscados no Gateway](https://docs.discord.com/developers/resources/channel#obfuscated-channels) · [Exclusão de canais](https://docs.discord.com/developers/resources/channel#deleteclose-channel)
+
+### Recuperar uma exclusão interrompida
+
+1. Confirme o ID do servidor e o ID interno da equipe. Consulte a auditoria e o progresso no SQLite. `removed_at` preenchido indica remoção ou ausência confirmada. Valores vazios indicam etapas a verificar. No log do Discord, procure o motivo `GADGET • Exclusão da equipe <ID interno>`. Confira o destino, os tipos e as permissões dos recursos pelo ID.
+2. Revise divergências administrativas antes de retomar. Mova para fora da categoria os canais externos que precisam ser preservados. Corrija permissões ou hierarquia e confirme o destino de qualquer recurso registrado que tenha sido movido. Mantenha a reserva se houver dúvida sobre a identidade de um recurso. A recuperação usa os IDs originais.
+3. Se a reserva estiver em `needs_review`, use `/admin equipe excluir` com um motivo de recuperação, selecione a equipe marcada como **exclusão pendente** e revise a nova confirmação. O bot verifica os recursos novamente e pula as remoções já confirmadas.
+4. Se a reserva permanecer em `running` após uma interrupção, pare todas as instâncias do bot e faça o backup descrito abaixo. Após confirmar que nenhuma exclusão continua em execução, altere somente o estado da reserva correspondente para `needs_review` com o comando abaixo. Depois, inicie o bot no servidor de testes e siga o passo 3. Reiniciar o bot por si só conserva a reserva.
+
+Para consultar o progresso, execute na raiz do projeto com os dois IDs verificados.
+
+```bash
+node --input-type=module -e '
+  import { DatabaseSync } from "node:sqlite";
+  using db = new DatabaseSync("data/gadget.sqlite", { readOnly: true });
+  const [guildId, teamId] = process.argv.slice(1);
+  console.table(db.prepare(`SELECT d.state, r.kind, r.resource_id, r.removed_at
+    FROM team_deletions d JOIN team_deletion_resources r ON r.team_id = d.team_id
+    WHERE d.guild_id = ? AND d.team_id = ?`).all(guildId, teamId));
+' ID_DO_SERVIDOR ID_INTERNO_DA_EQUIPE
+```
+
+Use este comando exclusivamente para o passo 4.
+
+```bash
+node --input-type=module -e '
+  import { DatabaseSync } from "node:sqlite";
+  using db = new DatabaseSync("data/gadget.sqlite", { enableForeignKeyConstraints: true });
+  const [guildId, teamId] = process.argv.slice(1);
+  const result = db.prepare("UPDATE team_deletions SET state = ? WHERE guild_id = ? AND team_id = ? AND state = ?")
+    .run("needs_review", guildId, teamId, "running");
+  console.log(`Reservas encaminhadas para revisão: ${result.changes}`);
+' ID_DO_SERVIDOR ID_INTERNO_DA_EQUIPE
+```
+
+### Validação integrada das Sprints 06 a 09 com duas contas
+
+Use o servidor de testes e duas contas humanas sem equipe no início. A conta **A** deve constar em `DISCORD_ADMIN_USER_IDS`. A conta **B** deve ser um membro comum. Use equipes descartáveis e mantenha aberto o log privado para conferência com a conta A. Abra as confirmações de exclusão em um canal que ficará no servidor, pois a resposta privada fica vinculada ao canal de origem.
+
+1. Execute `npm run deploy:commands` no ambiente de testes e `npm start` para aplicar a migração. Com A, crie **Pixel Forge** com recrutamento aberto. Com B, entre pela busca e confira a ocupação, o cargo e o acesso aos canais. Teste cancelar a saída e depois confirmá-la. Verifique a perda de acesso, o cooldown no horário de Brasília e o bloqueio de nova entrada voluntária, inclusive após reiniciar o bot.
+2. Com A, feche o recrutamento e edite a descrição e os cargos procurados. Envie um convite a B e recuse-o pela Central. Envie um novo convite e aceite-o como B, ainda durante o cooldown. Para testar a alternativa à DM, desative o recebimento de mensagens diretas do servidor na conta B antes do segundo convite. Confirme que a Central continua permitindo aceitar.
+3. Com A, tente `/equipe excluir` com B ainda na equipe e confirme o bloqueio. Abra uma confirmação de expulsão, transfira a liderança para B e tente usar a confirmação antiga com A. Confira a perda de autorização e as categorias do `/help`. Com B, cancele uma expulsão e depois confirme outra contra A. Verifique o cooldown e a notificação restrita à conta administrativa no canal privado.
+4. Com B, já como líder sozinho, abra **Excluir equipe** em **Minha equipe** e cancele. Abra novamente e confirme. Confira a remoção dos quatro canais, da categoria, do cargo e do vínculo, além do registro de auditoria. Recrie **Pixel Forge** com B para testar a reutilização do nome.
+5. Com B, convide A para a equipe recriada. Aceite com A durante o cooldown. Com B, tente usar a exclusão administrativa e confira a recusa. Com A, selecione **Pixel Forge** por autocomplete em `/admin equipe excluir`, informe o motivo e confira os dois integrantes e os recursos na confirmação. Após confirmar, verifique que ambos estão sem equipe, que o cooldown preexistente de A se mantém e que o log mostra o motivo administrativo.
+6. Para validar a recuperação, crie outra equipe descartável. Com A, coloque manualmente um canal descartável e não registrado na categoria, se sua conta já tiver essa permissão no servidor de testes. Confirme a exclusão administrativa e confira que o canal extra e os recursos registrados continuam presentes. Mova o canal extra para fora e retome a exclusão com nova confirmação. Verifique que o canal extra permanece e que a auditoria identifica a retomada.
 
 ## Criação de equipes
 
@@ -158,7 +209,7 @@ O cargo do bot precisa estar acima dos cargos que ele cria e ter **Gerenciar car
 
 A migração `004_teams.sql` adiciona `teams`, `team_members`, `team_channels` e `team_recruitment_roles`. O SQLite reserva o nome e a associação do líder antes da primeira escrita no Discord. Cada recurso confirmado é gravado pelo ID, e a equipe só fica `active` após atribuir o cargo ao líder. As operações incertas permanecem como `needs_review`. Uma interrupção abrupta pode deixar a etapa em `creating`.
 
-1. Pare todas as instâncias do bot e faça um backup. Consulte a linha de `teams` em `creating` ou `needs_review` e seus IDs em `team_channels`. A coluna `creation_stage` indica a última etapa registrada antes de uma operação.
+1. Pare todas as instâncias do bot e faça um backup. Consulte a linha de `teams` em `creating` ou `needs_review` e seus IDs em `team_channels`. Se existir uma linha em `team_deletions`, use a recuperação de exclusão acima. A coluna `creation_stage` indica a última etapa registrada antes de uma operação.
 2. No servidor de testes, procure o motivo `GADGET equipe <ID interno>` no log de auditoria do Discord com uma conta que já tenha acesso. Compare os IDs com o SQLite para localizar também recursos cuja resposta se perdeu. Use a identidade dos recursos, nunca só o nome, para confirmar que foram criados por essa tentativa.
 3. Revise a categoria antes de removê-la. Remova apenas os canais, a categoria e o cargo comprovadamente criados pela tentativa, nessa ordem. Se a categoria contiver canais adicionados por terceiros ou persistir dúvida sobre um recurso, mantenha a reserva e investigue antes de prosseguir.
 4. Somente após confirmar que a tentativa foi revertida, libere a linha da equipe incompleta. Na raiz do projeto, substitua os dois valores pelos IDs verificados e execute com o bot parado. Os vínculos da tentativa são removidos pelo SQLite, e `audit_logs` mantém seu histórico.
@@ -168,7 +219,7 @@ node --input-type=module -e '
   import { DatabaseSync } from "node:sqlite";
   using db = new DatabaseSync("data/gadget.sqlite", { enableForeignKeyConstraints: true });
   const [guildId, teamId] = process.argv.slice(1);
-  const result = db.prepare("DELETE FROM teams WHERE guild_id = ? AND id = ? AND state IN (?, ?)")
+  const result = db.prepare("DELETE FROM teams WHERE guild_id = ? AND id = ? AND state IN (?, ?) AND NOT EXISTS (SELECT 1 FROM team_deletions WHERE team_id = teams.id)")
     .run(guildId, teamId, "creating", "needs_review");
   console.log(`Reservas liberadas: ${result.changes}`);
 ' ID_DO_SERVIDOR ID_INTERNO_DA_EQUIPE
@@ -237,3 +288,5 @@ Os testes usam bancos em memória ou arquivos temporários e simulam a API do Di
 | `/equipe editar` | Líderes | Edita as informações e funções procuradas. |
 | `/equipe expulsar membro:@Usuário motivo:Motivo` | Líderes | Remove um integrante da equipe. |
 | `/equipe transferir-lideranca membro:@Usuário` | Líderes | Transfere a liderança para outro integrante. |
+| `/equipe excluir` | Líderes | Exclui sua equipe quando você for o único integrante. |
+| `/admin equipe excluir equipe motivo` | Administradores | Exclui administrativamente uma equipe e seus recursos e permite retomar exclusões pendentes. |

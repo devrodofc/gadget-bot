@@ -19,9 +19,11 @@ export const inviteCommand = {
   { name: 'editar', type: Subcommand, description: 'Edita as informações e funções procuradas.' },
   { name: 'expulsar', type: Subcommand, description: 'Remove um integrante da equipe.', options: [memberOption,
     { name: 'motivo', type: Text, description: 'Motivo da expulsão.', required: true, max_length: 250 }] },
-  { name: 'transferir-lideranca', type: Subcommand, description: 'Transfere a liderança para outro integrante.', options: [memberOption] }],
+  { name: 'transferir-lideranca', type: Subcommand, description: 'Transfere a liderança para outro integrante.', options: [memberOption] },
+  { name: 'excluir', type: Subcommand, description: 'Exclui sua equipe quando você for o único integrante.' }],
 
-  async execute(interaction, _commands, { teamInvites, inviteWriter, recordAudit, teamManagement }) {
+  async execute(interaction, _commands, { teamInvites, inviteWriter, recordAudit, teamManagement, teamDeletion }) {
+    if (interaction.options.getSubcommand() === 'excluir') return teamDeletion.command(interaction, 'leader');
     if (interaction.options.getSubcommand() !== 'convidar') return teamManagement.command(interaction);
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const leader = interaction.user.id;

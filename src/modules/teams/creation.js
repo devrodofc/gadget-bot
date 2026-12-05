@@ -12,17 +12,17 @@ const memberAccess = new PermissionsBitField([
 const botAccess = PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ManageChannels;
 const requiredPermissions = memberAccess | botAccess | PermissionFlagsBits.ManageRoles;
 
-function compareRoles(a, b) {
+export function compareRoles(a, b) {
   if (a.position !== b.position) return a.position - b.position;
   if (a.id === b.id) return 0;
   return BigInt(a.id) < BigInt(b.id) ? 1 : -1;
 }
 
-function assignedRoles(roles, member, guildId) {
+export function assignedRoles(roles, member, guildId) {
   return roles.filter(({ id }) => id === guildId || member.roles.includes(id));
 }
 
-function overwrites(guildId, roleId, botId) {
+export function overwrites(guildId, roleId, botId) {
   return [
     { id: guildId, type: OverwriteType.Role, allow: '0', deny: String(PermissionFlagsBits.ViewChannel) },
     { id: roleId, type: OverwriteType.Role, allow: String(memberAccess), deny: '0' },
@@ -30,7 +30,7 @@ function overwrites(guildId, roleId, botId) {
   ];
 }
 
-function hasExactOverwrites(channel, expected) {
+export function hasExactOverwrites(channel, expected) {
   const actual = channel.permission_overwrites;
   return actual?.length === expected.length && expected.every((entry) => actual.some((overwrite) =>
     overwrite.id === entry.id && overwrite.type === entry.type && overwrite.allow === entry.allow && overwrite.deny === entry.deny,

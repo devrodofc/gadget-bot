@@ -16,7 +16,7 @@ export const participationMessages = {
   active_cooldown: 'Você está no período de 24 horas de restrição à entrada voluntária.',
   participation_pending: 'Existe uma operação de participação pendente para sua conta. Aguarde ou fale com a administração.',
   not_member: 'Você não participa mais desta equipe.',
-  leader_cannot_leave: 'Líderes não podem sair diretamente. A transferência de liderança e a exclusão da equipe estarão disponíveis nas próximas sprints.',
+  leader_cannot_leave: 'Líderes não podem sair diretamente. Transfira a liderança antes de sair ou exclua a equipe se estiver sozinho.',
   stale_confirmation: 'Esta confirmação expirou, foi usada ou cancelada. Abra Minha equipe para iniciar novamente.',
   role_change_failed: 'O Discord recusou a alteração do cargo. Sua participação não foi alterada no SQLite.',
   participation_review: 'Não foi possível confirmar a operação. Fale com a administração para revisar sua participação.',
@@ -41,7 +41,9 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
   const touch = database.prepare('UPDATE teams SET updated_at = ? WHERE guild_id = ? AND id = ?');
   const findInvite = database.prepare('SELECT * FROM team_invites WHERE guild_id = ? AND invitee_id = ? AND id = ?');
   const updateInvite = database.prepare("UPDATE team_invites SET state = ?, responded_at = ? WHERE id = ? AND state = 'PENDING'");
-  const cancelInvites = database.prepare("UPDATE team_invites SET state = 'CANCELLED', responded_at = ? WHERE guild_id = ? AND invitee_id = ? AND state = 'PENDING'");
+  const cancelInvites = database.prepare(`UPDATE team_invites SET state = 'CANCELLED', responded_at = ?
+    WHERE guild_id = ? AND invitee_id = ? AND state = 'PENDING'
+      AND EXISTS (SELECT 1 FROM teams t WHERE t.id = team_invites.team_id AND t.state = 'active')`);
 
   function transaction(run) {
     database.exec('BEGIN IMMEDIATE');
@@ -98,6 +100,9 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
       if (inviteId !== null) {
         if (serverId !== guildId || !isSnowflake(userId) || !isTeamId(inviteId)) return { reason: 'invite_invalid' };
         invite = findInvite.get(guildId, userId, inviteId);
+        if (invite && findTeam.get(guildId, invite.team_id)?.state !== 'active') {
+          return { reason: 'team_unavailable', teamId: invite.team_id };
+        }
         if (invite?.state === 'EXPIRED') return { reason: 'invite_expired', teamId: invite.team_id };
         if (invite?.state !== 'PENDING') return { reason: 'invite_invalid' };
         if (pending.get(guildId, userId)) return { reason: 'participation_pending', teamId: invite.team_id };

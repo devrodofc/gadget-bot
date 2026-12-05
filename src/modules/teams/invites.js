@@ -23,6 +23,7 @@ export function createTeamInvites(db, { rest, guildId, clock = Date.now }) {
     (SELECT COUNT(*) FROM team_participation_operations WHERE guild_id = ? AND team_id = ? AND kind = 'join') AS reserved`);
   const expire = db.prepare(`UPDATE team_invites SET state = 'EXPIRED', responded_at = ?
     WHERE guild_id = ? AND invitee_id = ? AND state = 'PENDING' AND expires_at <= ? AND (? IS NULL OR id = ?)
+      AND EXISTS (SELECT 1 FROM teams t WHERE t.id = team_invites.team_id AND t.state = 'active')
       AND NOT EXISTS (SELECT 1 FROM team_participation_operations p WHERE p.invite_id = team_invites.id)`);
   const duplicate = db.prepare("SELECT 1 FROM team_invites WHERE guild_id = ? AND team_id = ? AND invitee_id = ? AND state = 'PENDING'");
   const insert = db.prepare(`INSERT INTO team_invites (id,guild_id,team_id,leader_id,invitee_id,state,created_at,expires_at)
@@ -94,7 +95,8 @@ export function createTeamInvites(db, { rest, guildId, clock = Date.now }) {
         const timestamp = new Date(clock()).toISOString();
         expire.run(timestamp, guildId, userId, timestamp, inviteId, inviteId);
         const invite = recipient.get(guildId, userId, inviteId);
-        if (invite?.state === 'EXPIRED') return { reason: 'invite_expired' };
+        if (invite?.team_state !== 'active') return { reason: 'invite_invalid' };
+        if (invite.state === 'EXPIRED') return { reason: 'invite_expired' };
         if (invite?.state !== 'PENDING') return { reason: 'invite_invalid' };
         if (pending.get(guildId, userId)) return { reason: 'participation_pending' };
         decline.run(timestamp, inviteId);

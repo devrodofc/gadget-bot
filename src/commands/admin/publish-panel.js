@@ -4,7 +4,7 @@ import { logger } from '../../services/logger.js';
 
 export const admin = {
   name: 'admin',
-  description: 'Publica ou atualiza o painel de equipes no canal configurado.',
+  description: 'Comandos administrativos da GADGET.',
   category: 'admin',
   requiredPermissions: 0n,
   options: [{
@@ -16,9 +16,23 @@ export const admin = {
       name: 'publicar',
       description: 'Publica ou atualiza o painel de equipes.',
     }],
+  }, {
+    type: ApplicationCommandOptionType.SubcommandGroup,
+    name: 'equipe',
+    description: 'Gerencia equipes da GADGET.',
+    options: [{
+      type: ApplicationCommandOptionType.Subcommand,
+      name: 'excluir',
+      description: 'Exclui administrativamente uma equipe e seus recursos.',
+      options: [
+        { type: ApplicationCommandOptionType.String, name: 'equipe', description: 'Equipe a excluir.', required: true, autocomplete: true },
+        { type: ApplicationCommandOptionType.String, name: 'motivo', description: 'Motivo da exclusão.', required: true, max_length: 250 },
+      ],
+    }],
   }],
 
-  async execute(interaction, _commands, { teamPanel }) {
+  async execute(interaction, _commands, { teamPanel, teamDeletion }) {
+    if (interaction.options?.getSubcommandGroup(false) === 'equipe') return teamDeletion.command(interaction, 'admin');
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     let publication;

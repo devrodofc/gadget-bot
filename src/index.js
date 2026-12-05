@@ -1,4 +1,4 @@
-import { Client, Events, REST } from 'discord.js';
+import { Client, Events, GatewayIntentBits, REST, Status } from 'discord.js';
 import { commands } from './commands/registry.js';
 import { readConfig } from './config/env.js';
 import { openDatabase } from './database/connection.js';
@@ -11,12 +11,14 @@ import { createTeamParticipation } from './modules/teams/participation.js';
 import { createTeamInvites } from './modules/teams/invites.js';
 import { createTeamManagement } from './modules/teams/management.js';
 import { createManagementHandler } from './interactions/team-management.js';
+import { createTeamDeletion } from './modules/teams/deletion.js';
+import { createDeletionHandler } from './interactions/team-deletion.js';
 import { createAuditService } from './services/audit.js';
 import { logger } from './services/logger.js';
 
 const { token, guildId, logChannelId, adminUserIds, teamPanelChannelId, recruitmentRoleIds } = readConfig();
-// O Gateway entrega INTERACTION_CREATE sem exigir intents.
-const client = new Client({ intents: [], allowedMentions: { parse: [] } });
+// Guilds fornece a topologia dos canais, inclusive os canais ofuscados para o bot.
+const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [] } });
 const pending = new Set();
 let stopping = false;
 
@@ -67,6 +69,15 @@ async function start() {
     const teamInvites = createTeamInvites(database, { rest: client.rest, guildId });
     const management = createTeamManagement(database, { rest: client.rest, guildId, recruitmentRoleIds });
     const teamManagement = createManagementHandler({ management, participation, recordAudit });
+    const deletion = createTeamDeletion(database, {
+      guildId, writer: publisher, adminUserIds, recruitmentRoleIds, botUserId: () => client.user?.id,
+      protectedChannelIds: [teamPanelChannelId, logChannelId],
+      gatewayChannels: () => {
+        const guild = client.guilds.cache.get(guildId);
+        if (client.isReady() && guild?.available && guild.shard?.status === Status.Ready) return [...guild.channels.cache.values()];
+      },
+    });
+    const teamDeletion = createDeletionHandler({ deletion, recordAudit });
     const handleParticipation = createParticipationHandler({ participation, teamQueries, recordAudit });
     logger.info('Banco SQLite inicializado. Conectando ao Discord.');
     process.on('SIGINT', shutdown);
@@ -86,7 +97,7 @@ async function start() {
     client.on(Events.InteractionCreate, (interaction) => {
       if (stopping) return;
       const task = handleInteraction(interaction, guildId, commands, recordAudit, {
-        adminUserIds, teamPanel, teamCreation, teamQueries, handleParticipation, participation, teamInvites, inviteWriter: publisher, teamManagement,
+        adminUserIds, teamPanel, teamCreation, teamQueries, handleParticipation, participation, teamInvites, inviteWriter: publisher, teamManagement, teamDeletion,
       })
         .catch(() => logger.error('Falha operacional ao tratar uma interação.'))
         .finally(() => pending.delete(task));

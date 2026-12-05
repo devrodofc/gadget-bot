@@ -6,6 +6,7 @@ import { creationMessages, normalizeTeamName, recruitmentLabels, teamChannels } 
 import { panelActions } from '../modules/teams/panel-actions.js';
 import { inviteMessages } from '../modules/teams/invites.js';
 import { cleanMotive, managementMessages } from '../modules/teams/management.js';
+import { deletionMessages } from '../modules/teams/deletion-rules.js';
 import { cooldownLabels } from '../modules/teams/cooldowns.js';
 import { isTeamId, participationMessages } from '../modules/teams/participation.js';
 import { auditLogMessage } from '../templates/audit-log.js';
@@ -52,6 +53,21 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
   const admins = [...new Set(adminUserIds.filter(isSnowflake))].slice(0, 100);
   const commandNames = new Set(commands.flatMap((command) => commandEntries(command).map(({ path }) => path)));
   const actions = new Map([
+    ['team.delete', ({ origin, metadata }) => {
+      if (!['button', 'slash_command'].includes(origin) || !metadata) return;
+      const { name, motive, reason, mode, affected, recovery, removed, remaining, cancelled } = metadata;
+      return {
+        ...(typeof name === 'string' && normalizeTeamName(name)?.name === name ? { name } : {}),
+        ...(mode === 'admin' && cleanMotive(motive) ? { motive: cleanMotive(motive) } : {}),
+        ...(['leader', 'admin'].includes(mode) ? { mode } : {}),
+        ...(Object.hasOwn(deletionMessages, reason) ? { reason } : {}),
+        ...(Number.isSafeInteger(affected) && affected > 0 ? { affected } : {}),
+        ...(Number.isSafeInteger(removed) && removed >= 0 && removed <= teamChannels.length + 2 ? { removed } : {}),
+        ...(Number.isSafeInteger(remaining) && remaining >= 0 && remaining <= teamChannels.length + 2 ? { remaining } : {}),
+        ...(recovery === true ? { recovery } : {}),
+        ...(cancelled === true ? { cancelled } : {}),
+      };
+    }],
     ...['recruitment', 'edit', 'expel', 'transfer', 'invalid'].map((kind) => [`team.manage.${kind}`, ({ origin, result, metadata }) => {
       if (!['slash_command', 'modal', 'button'].includes(origin) || !metadata) return;
       const { name, motive, reason, recruitment, operationId } = metadata;

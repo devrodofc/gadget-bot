@@ -11,6 +11,7 @@ import { isPrivateTeamMessage } from './team-participation.js';
 import { invitePrefix } from '../modules/teams/invites.js';
 import { handleInviteButton, myTeamOrInvites } from './team-invites.js';
 import { managementPrefix } from '../modules/teams/management.js';
+import { deletionPrefix } from '../modules/teams/deletion-rules.js';
 
 async function navigateTeams(interaction, teamQueries, recordAudit) {
   const [owner, value, extra] = interaction.customId.slice(teamPagePrefix.length).split(':');
@@ -48,6 +49,18 @@ async function navigateTeams(interaction, teamQueries, recordAudit) {
 export async function handleInteraction(interaction, guildId, commands, recordAudit, context = {}) {
   if (interaction.guildId !== guildId) return;
 
+  if (interaction.isAutocomplete?.()) {
+    const command = commands.find(({ name }) => name === 'admin');
+    if (interaction.commandName === 'admin' && command && interaction.options.getSubcommandGroup(false) === 'equipe' &&
+        interaction.options.getSubcommand(false) === 'excluir' &&
+        canUseCommand(command, interaction, context.adminUserIds, context.teamInvites)) {
+      await context.teamDeletion.autocomplete(interaction);
+    } else {
+      await interaction.respond([]);
+    }
+    return;
+  }
+
   if (interaction.isModalSubmit?.()) {
     if (interaction.customId === teamFormId) await handleTeamCreation(interaction, context, recordAudit);
     else if (interaction.customId.startsWith(managementPrefix)) await context.teamManagement.respond(interaction, true);
@@ -59,6 +72,10 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
   let commandPath;
   let button;
   if (isButton) {
+    if (interaction.customId.startsWith(deletionPrefix)) {
+      await context.teamDeletion.respond(interaction);
+      return;
+    }
     if (interaction.customId.startsWith(managementPrefix)) {
       await context.teamManagement.respond(interaction);
       return;

@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto';
 import { MessageFlags } from 'discord.js';
 import { cleanMotive, managementMessages, managementPrefix } from '../modules/teams/management.js';
-import { isTeamId, participationMessages } from '../modules/teams/participation.js';
+import { participationMessages } from '../modules/teams/participation.js';
 import { editTeamForm, managementConfirmation, managementMessage } from '../templates/team-management.js';
 import { isPrivateTeamMessage } from './team-participation.js';
 import { creationMessages } from '../modules/teams/creation-rules.js';
+import { createTeamConfirmations } from './team-confirmations.js';
 
 const success = {
   edit: 'Informações da equipe atualizadas.', expel: 'Integrante expulso. Restrição de entrada voluntária aplicada por 24 horas.',
@@ -14,16 +14,7 @@ const kinds = { recrutamento: 'recruitment', editar: 'edit', expulsar: 'expel', 
 const fallback = (reason) => managementMessages[reason] ?? participationMessages[reason] ?? creationMessages[reason] ?? participationMessages.execution_failed;
 
 export function createManagementHandler({ management, participation, recordAudit }) {
-  const requests = new Map();
-
-  function remember(interaction, entry) {
-    const now = Date.now();
-    for (const [nonce, request] of requests) if (request.expires <= now) requests.delete(nonce);
-    const nonce = randomUUID();
-    requests.set(nonce, { ...entry, actor: interaction.user.id, guild: interaction.guildId,
-      channel: interaction.channelId, expires: now + 300_000 });
-    return nonce;
-  }
+  const { remember, take } = createTeamConfirmations();
 
   async function audit(interaction, kind, origin, operation, entry = {}) {
     const team = operation.team ?? entry.team;
@@ -78,17 +69,15 @@ export function createManagementHandler({ management, participation, recordAudit
 
     async respond(interaction, modal = false) {
       const [step, nonce, extra] = interaction.customId.slice(managementPrefix.length).split(':');
-      const entry = isTeamId(nonce) && requests.get(nonce);
-      const valid = extra === undefined && entry && entry.expires > Date.now() && entry.actor === interaction.user.id &&
-        entry.guild === interaction.guildId && entry.channel === interaction.channelId &&
-        (modal ? step === 'edit' && entry.kind === 'edit' : ['confirm', 'cancel'].includes(step) && entry.kind !== 'edit' && isPrivateTeamMessage(interaction, entry.actor));
+      const entry = extra === undefined && take(interaction, nonce, (request) => modal
+        ? step === 'edit' && request.kind === 'edit'
+        : ['confirm', 'cancel'].includes(step) && request.kind !== 'edit' && isPrivateTeamMessage(interaction, request.actor));
       const origin = modal ? 'modal' : 'button';
-      if (!valid) {
+      if (!entry) {
         await audit(interaction, 'invalid', origin, { reason: 'stale_management' });
         await interaction.reply({ content: managementMessages.stale_management, flags: MessageFlags.Ephemeral });
         return;
       }
-      requests.delete(nonce);
       if (modal) await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       else await interaction.deferUpdate();
       if (step === 'cancel') {

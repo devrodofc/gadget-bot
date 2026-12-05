@@ -29,7 +29,7 @@ test('inicializa o banco, habilita chaves estrangeiras e reaplica migrações co
     [4, '004_teams.sql'],
     [5, '005_team_participation.sql'],
     [6, '006_team_invites.sql'],
-    [7, '007_team_leadership.sql'],
+    [7, '007_team_leadership.sql'], [8, '008_team_deletions.sql'],
   ]);
   assert.match(applied[0].applied_at, /Z$/);
   migrate(database);
@@ -109,5 +109,5 @@ test('preserva registros e IDs grandes como TEXT após fechar e reabrir o arquiv
   assert.equal(row.channel_id, channelId);
   assert.equal(row.channel_type, 'text');
   assert.equal(new Date(row.occurred_at).toISOString(), row.occurred_at);
-  assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 7);
+  assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 8);
 });

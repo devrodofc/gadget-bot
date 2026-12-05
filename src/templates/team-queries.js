@@ -4,6 +4,7 @@ import { teamChannels } from '../modules/teams/creation-rules.js';
 import { cooldownLabels } from '../modules/teams/cooldowns.js';
 import { isTeamId, participationMessages, participationPrefix } from '../modules/teams/participation.js';
 import { formatTimestamp } from './brasilia-time.js';
+import { deletionPrefix } from '../modules/teams/deletion-rules.js';
 
 export const teamPagePrefix = 'teams:browse:page:';
 
@@ -67,7 +68,8 @@ export function myTeamMessage(team, userId) {
     const box = container('# 👥 Minha equipe');
     const status = team.state === 'none'
       ? 'Você ainda não faz parte de uma equipe.\n\nUtilize a Central de Equipes para criar uma equipe ou procurar oportunidades de colaboração.'
-      : 'Sua equipe ainda está em criação ou aguardando revisão.';
+      : team.state === 'deleting' ? 'A exclusão da sua equipe está em andamento ou aguarda revisão administrativa.'
+        : 'Sua equipe ainda está em criação ou aguardando revisão.';
     return message(box.addTextDisplayComponents((text) => text.setContent(status)));
   }
 
@@ -82,7 +84,13 @@ export function myTeamMessage(team, userId) {
   const links = channelLinks(team.channels);
   section(box, `## Canais da equipe\n${links.join('\n') || 'Nenhum canal disponível.'}`);
   if (userId && userId === team.leader_id) {
-    section(box, participationMessages.leader_cannot_leave);
+    if (isSnowflake(userId) && isTeamId(team.id) && team.memberIds.length === 1) {
+      box.addActionRowComponents(new ActionRowBuilder().addComponents(
+        action('Excluir equipe', `${deletionPrefix}open:${team.id}:${userId}`, ButtonStyle.Danger, team.deletionBlocked),
+      ));
+    } else {
+      section(box, participationMessages.leader_cannot_leave);
+    }
   } else if (isSnowflake(userId) && isTeamId(team.id)) {
     if (team.participationPending) section(box, participationMessages.participation_pending);
     box.addActionRowComponents(new ActionRowBuilder().addComponents(
