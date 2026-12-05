@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { readConfig } from '../src/config/env.js';
+
+const env = {
+  DISCORD_TOKEN: 'valor-opaco-do-teste',
+  DISCORD_CLIENT_ID: '123456789012345678',
+  DISCORD_GUILD_ID: '123456789012345679',
+};
+
+test('valida o ambiente e preserva a precisão dos IDs como strings', () => {
+  assert.deepEqual(readConfig(env), {
+    token: env.DISCORD_TOKEN,
+    clientId: env.DISCORD_CLIENT_ID,
+    guildId: env.DISCORD_GUILD_ID,
+  });
+});
+
+test('rejeita configurações ausentes ou em branco', () => {
+  const missing = /DISCORD_TOKEN, DISCORD_CLIENT_ID, DISCORD_GUILD_ID/;
+  assert.throws(() => readConfig({}), missing);
+  assert.throws(() => readConfig({ ...env, DISCORD_TOKEN: ' ' }), /DISCORD_TOKEN/);
+});
+
+test('rejeita valores inválidos sem incluir seus conteúdos na mensagem de erro', () => {
+  const invalidToken = 'valor confidencial';
+  const invalidId = '18446744073709551616';
+  assert.throws(
+    () => readConfig({ ...env, DISCORD_TOKEN: invalidToken, DISCORD_GUILD_ID: invalidId }),
+    { message: 'Variáveis de ambiente ausentes ou inválidas (DISCORD_TOKEN, DISCORD_GUILD_ID).' },
+  );
+  assert.throws(() => readConfig({ ...env, DISCORD_CLIENT_ID: 'abc' }), /DISCORD_CLIENT_ID/);
+});

@@ -1,0 +1,19 @@
+{
+  "name": "gadget-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.23.0 <25",
+    "npm": ">=11.21.3 <12"
+  },
+  "packageManager": "npm@11.21.3",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "deploy:commands": "node --env-file-if-exists=.env scripts/deploy-commands.js",
+    "test": "node --test --test-isolation=none"
+  },
+  "dependencies": {
+    "discord.js": "14.28.1"
+  }
+}

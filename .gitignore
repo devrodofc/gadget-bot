@@ -70,6 +70,35 @@ web_modules/
 .env.*
 !.env.example
 
+# Credenciais e configurações locais
+.aws/
+.npmrc
+credentials/
+credentials.*
+secrets/
+secrets.*
+*.pem
+*.key
+*.p12
+*.pfx
+config.local.*
+*.local.json
+
+# Bancos locais e arquivos temporários
+/data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*~
+
 # parcel-bundler cache (https://parceljs.org/)
 .cache
 .parcel-cache
