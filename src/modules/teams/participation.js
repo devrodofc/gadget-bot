@@ -3,6 +3,8 @@ import { DiscordAPIError, Routes } from 'discord.js';
 import { isSnowflake } from '../../config/env.js';
 import { logger } from '../../services/logger.js';
 import { isUnprivilegedTeamRole } from './creation-rules.js';
+import { immediateTransaction } from '../../database/transaction.js';
+import { isUnknownMember } from './member-presence.js';
 import { createTeamCooldowns } from './cooldowns.js';
 
 export const participationPrefix = 'teams:member:';
@@ -10,6 +12,7 @@ export const isTeamId = (value) => typeof value === 'string' && /^[\da-f]{8}(?:-
 
 export const participationMessages = {
   invalid_participant: 'Esta ação de participação não está disponível para você.',
+  leadership_review: 'A equipe está sem liderança válida e aguarda revisão administrativa.',
   team_unavailable: 'Esta equipe não está disponível.',
   recruitment_closed: 'O recrutamento desta equipe está fechado.',
   team_full: 'Esta equipe está lotada ou com as últimas vagas reservadas.',
@@ -35,7 +38,9 @@ export function createTeamParticipation(database, { writer, guildId, checkTeamPr
   const pending = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND user_id = ?');
   const teamPending = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND team_id = ?');
   const leaderRemoval = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND team_id = ? AND successor_id IS NOT NULL');
-  const transfer = database.prepare('UPDATE teams SET leader_id = ?, leadership_version = leadership_version + 1 WHERE guild_id = ? AND id = ?');
+  const departure = database.prepare('SELECT 1 FROM team_member_departures WHERE guild_id = ? AND team_id = ? AND user_id = ? AND binding = ?');
+  const transfer = database.prepare(`UPDATE teams SET leader_id = ?, leadership_version = leadership_version + 1,
+    leadership_review_at = NULL, leadership_notice_pending = 0 WHERE guild_id = ? AND id = ?`);
   const cancelLeaderInvites = database.prepare(`UPDATE team_invites SET state = 'CANCELLED', responded_at = ?
     WHERE guild_id = ? AND team_id = ? AND leader_id = ? AND state = 'PENDING'`);
   const adminDetails = database.prepare(`UPDATE team_participation_operations SET admin_motive = ?, successor_id = ?,
@@ -60,22 +65,13 @@ export function createTeamParticipation(database, { writer, guildId, checkTeamPr
     WHERE guild_id = ? AND invitee_id = ? AND state = 'PENDING'
       AND (? OR EXISTS (SELECT 1 FROM teams t WHERE t.id = team_invites.team_id AND t.state = 'active'))`);
 
-  function transaction(run) {
-    database.exec('BEGIN IMMEDIATE');
-    try {
-      const result = run();
-      database.exec('COMMIT');
-      return result;
-    } catch (error) {
-      if (database.isTransaction) database.exec('ROLLBACK');
-      throw error;
-    }
-  }
+  const transaction = (run) => immediateTransaction(database, run);
 
   function check(kind, serverId, userId, teamId, joinedAt, invite, leadership, admin) {
     if (serverId !== guildId || !isSnowflake(userId) || !isTeamId(teamId)) return { reason: 'invalid_participant' };
     const team = findTeam.get(guildId, teamId);
     if (team?.state !== 'active' || !isSnowflake(team.role_id) || team.role_id === guildId) return { reason: 'team_unavailable' };
+    if (team.leadership_review_at && (kind === 'join' || leadership)) return { reason: 'leadership_review', team };
     if (pending.get(guildId, userId) || leaderRemoval.get(guildId, teamId)) return { reason: 'participation_pending' };
     const member = membership.get(guildId, userId);
     if (kind === 'leave') {
@@ -86,12 +82,14 @@ export function createTeamParticipation(database, { writer, guildId, checkTeamPr
       if (team.leader_id === userId) {
         if (!admin) return { reason: 'leader_cannot_leave' };
         if (count.get(guildId, teamId).total === 1) return { reason: 'admin_last_leader', team };
-        if (!isSnowflake(admin.successor) || admin.successor === userId ||
-            membership.get(guildId, admin.successor)?.team_id !== teamId) return { reason: 'admin_successor', team };
+        const next = isSnowflake(admin.successor) && membership.get(guildId, admin.successor);
+        if (admin.successor === userId || next?.team_id !== teamId ||
+            departure.get(guildId, teamId, admin.successor, next.joined_at)) return { reason: 'admin_successor', team };
         if (teamPending.get(guildId, teamId)) return { reason: 'participation_pending', team };
       } else if (admin?.successor) return { reason: 'admin_unexpected_successor', team };
       if (joinedAt !== undefined && member.joined_at !== joinedAt) return { reason: 'stale_confirmation' };
-      return { team, joinedAt: member.joined_at };
+      return { team, joinedAt: member.joined_at,
+        successorJoinedAt: admin?.successor ? membership.get(guildId, admin.successor).joined_at : undefined };
     }
 
     if (admin) {
@@ -152,7 +150,8 @@ export function createTeamParticipation(database, { writer, guildId, checkTeamPr
       }
       const checked = check(kind, serverId, userId, teamId, joinedAt, invite, leadership, admin);
       if (checked.reason) return { ...checked, teamId };
-      if (admin && (checked.team.leadership_version !== admin.version || checked.team.role_id !== admin.roleId || checked.team.name !== admin.name)) {
+      if (admin && (checked.team.leadership_version !== admin.version || checked.team.role_id !== admin.roleId || checked.team.name !== admin.name ||
+          checked.successorJoinedAt !== admin.successorJoinedAt)) {
         return { reason: 'stale_confirmation', team: checked.team, teamId };
       }
       const id = randomUUID();
@@ -160,8 +159,13 @@ export function createTeamParticipation(database, { writer, guildId, checkTeamPr
         kind === 'leave' ? (admin ? 'admin_removed' : leadership ? 'expelled' : 'voluntary_leave') : null);
       if (admin) adminDetails.run(admin.motive, admin.successor ?? null, admin.interactionId, admin.channelId, id);
       audit?.intent(id, teamId);
-      return { ...checked, id };
+      const reserved = { ...checked, id };
+      if (admin?.skipRoleRemoval && kind === 'leave') {
+        return { finalized: commitChange({ operation: reserved, kind, teamId, userId, inviteId, admin, audit }) };
+      }
+      return reserved;
     });
+    if (operation.finalized) return operation.finalized;
     if (operation.reason) return { result: 'denied', ...operation };
 
     const { id, team } = operation;
@@ -181,6 +185,8 @@ export function createTeamParticipation(database, { writer, guildId, checkTeamPr
         reason = 'role_check_failed';
       }
       if (reason) return recordFailure(id, team, reason, audit);
+      if (departure.get(guildId, teamId, userId, id)) return recordFailure(id, team, 'invalid_participant', audit);
+      if (findTeam.get(guildId, teamId).leadership_review_at) return recordFailure(id, team, 'leadership_review', audit);
     }
     const options = { reason: `GADGET participação ${id}`, signal: AbortSignal.timeout(8_000) };
     const route = Routes.guildMemberRole(guildId, userId, team.role_id);
@@ -188,6 +194,9 @@ export function createTeamParticipation(database, { writer, guildId, checkTeamPr
       if (kind === 'join') await writer.put(route, options);
       else await writer.delete(route, options);
     } catch (error) {
+      if (kind === 'leave' && admin && isUnknownMember(error)) {
+        return finalize({ operation, kind, teamId, userId, inviteId, leadership, admin, audit });
+      }
       const rejected = error instanceof DiscordAPIError && [400, 401, 403, 404].includes(error.status);
       return recordFailure(id, team, rejected ? 'role_change_failed' : 'participation_review', audit, !rejected);
     }
@@ -197,46 +206,58 @@ export function createTeamParticipation(database, { writer, guildId, checkTeamPr
 
   function finalize({ operation, kind, teamId, userId, inviteId, leadership, admin, audit, recovering = false }) {
     const { id, team } = operation;
-    const now = clock();
-    const confirmedAt = new Date(now).toISOString();
     try {
-      return transaction(() => {
-        const current = findTeam.get(guildId, teamId);
-        if (current?.state !== 'active' || current.role_id !== team.role_id) throw new Error('Estado da equipe alterado.');
-
-        let cooldown;
-        if (kind === 'join') {
-          const invite = inviteId && findInvite.get(guildId, userId, inviteId);
-          if (!admin && ((inviteId ? invite?.state !== 'PENDING' || invite.leader_id !== current.leader_id : current.recruitment !== 'open') ||
-              count.get(guildId, teamId).total >= current.capacity)) throw new Error('Vaga indisponível.');
-          add.run(teamId, guildId, userId, confirmedAt);
-          if (inviteId && updateInvite.run('ACCEPTED', confirmedAt, inviteId).changes !== 1) throw new Error('Convite indisponível.');
-          cancelInvites.run(confirmedAt, guildId, userId, admin ? 1 : 0);
-        } else {
-          if (admin?.successor) {
-            if (current.leader_id !== userId || membership.get(guildId, admin.successor)?.team_id !== teamId) {
-              throw new Error('Sucessão indisponível.');
-            }
-            transfer.run(admin.successor, guildId, teamId);
-            cancelLeaderInvites.run(confirmedAt, guildId, teamId, userId);
-          }
-          if ((leadership && (current.leader_id !== leadership.actor || current.leadership_version !== leadership.version)) ||
-              (current.leader_id === userId && !admin?.successor) ||
-              remove.run(guildId, userId, teamId, operation.joinedAt).changes !== 1) {
-            throw new Error('Vínculo alterado.');
-          }
-          cooldown = cooldowns.apply(guildId, userId, admin ? 'admin_removed' : leadership ? 'expelled' : 'voluntary_leave', now);
-        }
-        touch.run(confirmedAt, guildId, teamId);
-        if (release.run(id).changes !== 1) throw new Error('Reserva indisponível.');
-        const result = { result: 'success', team: current, occupied: count.get(guildId, teamId).total, cooldown, operationId: id, successor: admin?.successor };
-        audit?.persist(result, id);
-        return result;
-      });
+      return transaction(() => commitChange({ operation, kind, teamId, userId, inviteId, leadership, admin, audit }));
     } catch {
       if (recovering) return { result: 'failure', reason: 'participation_review', operationId: id, teamId, team };
-      return recordFailure(id, team, 'participation_review', audit, true, confirmedAt);
+      return recordFailure(id, team, 'participation_review', audit, true, new Date(clock()).toISOString());
     }
+  }
+
+  function commitChange({ operation, kind, teamId, userId, inviteId, leadership, admin, audit }) {
+    const { id, team } = operation;
+    const now = clock();
+    const confirmedAt = new Date(now).toISOString();
+    const current = findTeam.get(guildId, teamId);
+    if (current?.state !== 'active' || current.role_id !== team.role_id) throw new Error('Estado da equipe alterado.');
+
+    let cooldown;
+    if (kind === 'join') {
+      if (departure.get(guildId, teamId, userId, id)) throw new Error('Saída durante o ingresso.');
+      const invite = inviteId && findInvite.get(guildId, userId, inviteId);
+      if (!admin && ((inviteId ? invite?.state !== 'PENDING' || invite.leader_id !== current.leader_id : current.recruitment !== 'open') ||
+          count.get(guildId, teamId).total >= current.capacity)) throw new Error('Vaga indisponível.');
+      add.run(teamId, guildId, userId, confirmedAt);
+      if (inviteId && updateInvite.run('ACCEPTED', confirmedAt, inviteId).changes !== 1) throw new Error('Convite indisponível.');
+      cancelInvites.run(confirmedAt, guildId, userId, admin ? 1 : 0);
+    } else {
+      if (admin?.successor) {
+        const next = membership.get(guildId, admin.successor);
+        if (current.leader_id !== userId || next?.team_id !== teamId ||
+            departure.get(guildId, teamId, admin.successor, next.joined_at)) {
+          throw new Error('Sucessão indisponível.');
+        }
+        transfer.run(admin.successor, guildId, teamId);
+        cancelLeaderInvites.run(confirmedAt, guildId, teamId, userId);
+      }
+      if ((leadership && (current.leader_id !== leadership.actor || current.leadership_version !== leadership.version)) ||
+          (current.leader_id === userId && !admin?.successor) ||
+          remove.run(guildId, userId, teamId, operation.joinedAt).changes !== 1) {
+        throw new Error('Vínculo alterado.');
+      }
+      const departed = (current.leadership_review_at && admin?.successor) ||
+        departure.get(guildId, teamId, userId, operation.joinedAt);
+      const reason = departed ? 'guild_departure' : admin ? 'admin_removed' : leadership ? 'expelled' : 'voluntary_leave';
+      cooldown = cooldowns.apply(guildId, userId, reason, now);
+    }
+    touch.run(confirmedAt, guildId, teamId);
+    if (release.run(id).changes !== 1) throw new Error('Reserva indisponível.');
+    const result = {
+      result: 'success', team: current, occupied: count.get(guildId, teamId).total, cooldown, operationId: id,
+      successor: admin?.successor, leadership: current.leadership_review_at && admin?.successor ? 'resolved' : undefined,
+    };
+    audit?.persist(result, id);
+    return result;
   }
 
   return {

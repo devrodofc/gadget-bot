@@ -30,6 +30,7 @@ test('inicializa o banco, habilita chaves estrangeiras e reaplica migrações co
     [5, '005_team_participation.sql'],
     [6, '006_team_invites.sql'],
     [7, '007_team_leadership.sql'], [8, '008_team_deletions.sql'], [9, '009_team_renames.sql'], [10, '010_admin_participation.sql'], [11, '011_transactional_audit.sql'],
+    [12, '012_member_reconciliation.sql'],
   ]);
   assert.match(applied[0].applied_at, /Z$/);
   migrate(database);
@@ -52,10 +53,11 @@ test('adiciona channel_id sem alterar registros ou o histórico da migração or
 
   migrate(database);
 
-  const { channel_id: channelId, operation_id: operationId, publication_pending: pending, ...preserved } = database.prepare('SELECT * FROM audit_logs').get();
+  const { channel_id: channelId, operation_id: operationId, publication_pending: pending, automatic_key: automaticKey, ...preserved } = database.prepare('SELECT * FROM audit_logs').get();
   assert.equal(channelId, null);
   assert.equal(operationId, null);
   assert.equal(pending, 0);
+  assert.equal(automaticKey, null);
   assert.deepEqual(preserved, { ...original });
   assert.deepEqual(database.prepare('SELECT * FROM schema_migrations WHERE version = 1').get(), applied);
 });
@@ -111,7 +113,7 @@ test('preserva registros e IDs grandes como TEXT após fechar e reabrir o arquiv
   assert.equal(row.channel_id, channelId);
   assert.equal(row.channel_type, 'text');
   assert.equal(new Date(row.occurred_at).toISOString(), row.occurred_at);
-  assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 11);
+  assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 12);
 });
 
 test('migra bancos das versões 004 e 007 e preserva vínculos e reservas após a reabertura', (t) => {
@@ -147,7 +149,7 @@ test('migra bancos das versões 004 e 007 e preserva vínculos e reservas após 
       }
     }
     using db = openDatabase(path);
-    assert.equal(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version, 11);
+    assert.equal(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version, 12);
     assert.equal(db.prepare('SELECT user_id FROM team_members').get().user_id, leader);
     assert.equal(db.prepare('SELECT management_version FROM teams').get().management_version, 0);
     if (version >= 7) {

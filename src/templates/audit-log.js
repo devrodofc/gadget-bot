@@ -8,6 +8,7 @@ import { inviteMessages } from '../modules/teams/invites.js';
 import { interventionMessages } from '../modules/teams/admin-interventions.js';
 import { deletionMessages } from '../modules/teams/deletion-rules.js';
 import { managementMessages } from '../modules/teams/management.js';
+import { reconciliationReasons, reconciliationTitles } from '../modules/teams/member-presence.js';
 import { safeText } from './team-queries.js';
 
 const styles = {
@@ -56,7 +57,8 @@ export function auditLogMessage(record, administrators = []) {
   })[record.action];
   const expelled = record.action === 'team.manage.expel' && record.result === 'success';
   const renamed = record.action === 'team.manage.rename' && record.result === 'success';
-  const notices = expelled || renamed ? administrators : [];
+  const notices = administrators;
+  const automatic = record.origin === 'automatic';
   const deletion = record.action === 'team.delete';
   const deletionTitle = deletion && (
     record.metadata.cancelled ? '↩️ Exclusão cancelada' :
@@ -71,7 +73,7 @@ export function auditLogMessage(record, administrators = []) {
     'team.admin.cancelled': '↩️ Intervenção administrativa cancelada',
     'team.admin.recovered': '🛡️ Intervenção administrativa recuperada',
   })[record.action];
-  const heading = created ? '✅ Equipe criada' : participated || inviteTitle || managementTitle || deletionTitle || interventionTitle || (button && record.result === 'success' ? '🔘 Botão acionado' : title);
+  const heading = created ? '✅ Equipe criada' : reconciliationTitles[record.action] || participated || inviteTitle || managementTitle || deletionTitle || interventionTitle || (button && record.result === 'success' ? '🔘 Botão acionado' : title);
   const details = [
     ['Responsável', record.actorUserId && userMention(record.actorUserId)],
     ['Nome anterior', renamed && safeText(record.metadata.oldName, 100)],
@@ -81,11 +83,15 @@ export function auditLogMessage(record, administrators = []) {
     ['Botão', record.metadata.navigation ? `${button?.label} (paginação)` : button?.label],
     ['Resultado', outcomes[record.metadata.outcome]],
     [invitation ? 'Convidado' : expelled || intervention ? 'Integrante' : record.action === 'team.manage.transfer' ? 'Novo líder' : 'Usuário afetado',
-      record.targetUserId && (invitation || managementTitle || intervention ? userMention(record.targetUserId) : record.targetUserId)],
-    ['Equipe', (created || participated || invitation || managementTitle || deletion || intervention) && name],
+      record.targetUserId && (invitation || managementTitle || intervention || automatic ? userMention(record.targetUserId) : record.targetUserId)],
+    ['Equipe', (created || participated || invitation || managementTitle || deletion || intervention || automatic) && name],
     ['Novo líder', intervention && record.metadata.successor && userMention(record.metadata.successor)],
     ['Canal', intervention && record.channelId && channelMention(record.channelId)],
-    ['Ocupação', intervention && occupied && capacity && `${occupied}/${capacity}`],
+    ['Ocupação', (intervention || automatic) && occupied !== undefined && capacity && `${occupied}/${capacity}`],
+    ['Liderança', record.metadata.leadership === 'review' ? 'Aguarda revisão administrativa' :
+      record.metadata.leadership === 'registered' ? 'Líder registrado' :
+        record.metadata.leadership === 'resolved' && 'Revisão administrativa resolvida'],
+    ['Término', automatic && record.metadata.cooldownEnd && formatTimestamp(record.metadata.cooldownEnd)],
     ['Motivo', intervention && record.metadata.motive && safeText(record.metadata.motive, 500)],
     ['Cooldown', intervention && record.result === 'success' && record.metadata.kind === 'leave' && '24 horas'],
     ['Término original', intervention && record.metadata.kind === 'reset' && record.metadata.cooldownEnd &&
@@ -100,9 +106,9 @@ export function auditLogMessage(record, administrators = []) {
       `${record.metadata.removed} confirmados · ${record.metadata.remaining} pendentes`],
     ['Recrutamento', (created || record.action === 'team.manage.edit') && recruitmentLabels[record.metadata.recruitment]],
     ['Recuperação', renamed && record.metadata.recovered && 'Retomada administrativa'],
-    ['Equipe afetada', !renamed && !(created || ((participated || invitation || managementTitle || deletion || intervention) && name)) && record.teamId],
+    ['Equipe afetada', !renamed && !(created || ((participated || invitation || managementTitle || deletion || intervention || automatic) && name)) && record.teamId],
     ['Motivo informado', deletion && record.result !== 'success' && record.metadata.motive && safeText(record.metadata.motive, 500)],
-    [intervention ? 'Resultado' : 'Motivo', (expelled || (deletion && record.result === 'success')) && record.metadata.motive ? safeText(record.metadata.motive, 500) : cooldown ? cooldownLabels[cooldown.reason] : interventionMessages[record.reason] ?? deletionMessages[record.reason] ?? managementMessages[record.reason] ?? inviteMessages[record.reason] ?? reasons[record.reason] ?? participationMessages[record.reason] ?? creationMessages[record.reason]],
+    [intervention ? 'Resultado' : 'Motivo', (expelled || (deletion && record.result === 'success')) && record.metadata.motive ? safeText(record.metadata.motive, 500) : cooldown ? cooldownLabels[cooldown.reason] : reconciliationReasons[record.reason] ?? interventionMessages[record.reason] ?? deletionMessages[record.reason] ?? managementMessages[record.reason] ?? inviteMessages[record.reason] ?? reasons[record.reason] ?? participationMessages[record.reason] ?? creationMessages[record.reason]],
     ['Cooldown', expelled && '24 horas'],
     ['Administradores', notices.length && notices.map(userMention).join(' ')],
     ['Término', cooldown && formatTimestamp(cooldown.expires_at)],

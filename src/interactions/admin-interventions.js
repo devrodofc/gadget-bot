@@ -53,8 +53,10 @@ export function createAdminInterventionHandler({ interventions, recordAudit, now
     async command(interaction) {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const kind = interventionKinds[interaction.options.getSubcommand()];
+      const member = interaction.options.getUser('membro', kind !== 'leave');
+      const memberId = kind === 'leave' ? interaction.options.getString('membro-id') ?? null : null;
       const request = { ...identity(interaction), kind,
-        user: interaction.options.getUser('membro', true).id,
+        user: member && memberId !== null ? undefined : member?.id ?? memberId,
         teamId: kind !== 'reset' ? interaction.options.getString('equipe', true) : undefined,
         successor: kind === 'leave' ? interaction.options.getUser('novo-lider')?.id : undefined,
         motive: cleanMotive(interaction.options.getString('motivo', true)),

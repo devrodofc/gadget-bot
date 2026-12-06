@@ -75,16 +75,17 @@ export function myTeamMessage(team, userId) {
   }
 
   const box = container(`# 👥 ${safeText(team.name, 50)}`);
+  if (team.leadership_review_at) section(box, 'A liderança está em revisão. A equipe aguarda decisão da administração.');
   const leader = isSnowflake(team.leader_id) ? userMention(team.leader_id) : 'Indisponível';
   box.addTextDisplayComponents((text) => text.setContent([
-    `**Líder:** ${leader}`, ...details(team, team.memberIds.length),
+    `**${team.leadership_review_at ? 'Líder registrado' : 'Líder'}:** ${leader}`, ...details(team, team.memberIds.length),
   ].join('\n')));
   const members = [`👑 ${leader}`, ...team.memberIds.filter((id) => id !== team.leader_id && isSnowflake(id))
     .map((id) => `👤 ${userMention(id)}`)];
   section(box, `## Integrantes\n${members.slice(0, 50).join('\n')}${members.length > 50 ? '\n-# Lista limitada a 50 integrantes.' : ''}`);
   const links = channelLinks(team.channels);
   section(box, `## Canais da equipe\n${links.join('\n') || 'Nenhum canal disponível.'}`);
-  if (userId && userId === team.leader_id) {
+  if (userId === team.leader_id && !team.leadership_review_at) {
     if (isSnowflake(userId) && isTeamId(team.id) && team.memberIds.length === 1) {
       box.addActionRowComponents(new ActionRowBuilder().addComponents(
         action('Excluir equipe', `${deletionPrefix}open:${team.id}:${userId}`, ButtonStyle.Danger, team.deletionBlocked),
@@ -92,7 +93,7 @@ export function myTeamMessage(team, userId) {
     } else {
       section(box, participationMessages.leader_cannot_leave);
     }
-  } else if (isSnowflake(userId) && isTeamId(team.id)) {
+  } else if (userId !== team.leader_id && isSnowflake(userId) && isTeamId(team.id)) {
     if (team.participationPending) section(box, participationMessages.participation_pending);
     box.addActionRowComponents(new ActionRowBuilder().addComponents(
       action('Sair da equipe', `${participationPrefix}leave:${userId}:${team.id}`, ButtonStyle.Danger, team.participationPending),

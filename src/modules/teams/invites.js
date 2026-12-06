@@ -13,8 +13,8 @@ export const inviteMessages = {
 };
 
 export function createTeamInvites(db, { rest, guildId, clock = Date.now }) {
-  const leaderTeam = db.prepare("SELECT * FROM teams WHERE guild_id = ? AND leader_id = ? AND state = 'active'");
-  const recipient = db.prepare(`SELECT i.*, t.name, t.capacity, t.recruitment, t.state AS team_state, t.leader_id AS current_leader
+  const leaderTeam = db.prepare("SELECT * FROM teams WHERE guild_id = ? AND leader_id = ? AND state = 'active' AND leadership_review_at IS NULL");
+  const recipient = db.prepare(`SELECT i.*, t.name, t.capacity, t.recruitment, t.state AS team_state, t.leadership_review_at, t.leader_id AS current_leader
     FROM team_invites i JOIN teams t ON t.id = i.team_id AND t.guild_id = i.guild_id
     WHERE i.guild_id = ? AND i.invitee_id = ? AND i.id = ?`);
   const members = db.prepare('SELECT 1 FROM team_members WHERE guild_id = ? AND user_id = ?');
@@ -33,7 +33,7 @@ export function createTeamInvites(db, { rest, guildId, clock = Date.now }) {
     (SELECT COUNT(*) FROM team_members m WHERE m.guild_id = i.guild_id AND m.team_id = i.team_id) AS occupied
     FROM team_invites i JOIN teams t ON t.guild_id = i.guild_id AND t.id = i.team_id
     WHERE i.guild_id = ? AND i.invitee_id = ? AND i.state = 'PENDING' AND i.expires_at > ?
-      AND t.state = 'active' AND t.leader_id = i.leader_id), totals AS (SELECT COUNT(*) AS total FROM eligible)
+      AND t.state = 'active' AND t.leadership_review_at IS NULL AND t.leader_id = i.leader_id), totals AS (SELECT COUNT(*) AS total FROM eligible)
     SELECT eligible.*, total FROM eligible CROSS JOIN totals ORDER BY created_at, id LIMIT 4
     OFFSET (SELECT MIN(?, MAX(0, (total - 1) / 4)) * 4 FROM totals)`);
   const roles = db.prepare(`SELECT r.role_id FROM team_invites i JOIN team_recruitment_roles r ON r.team_id = i.team_id
@@ -106,7 +106,7 @@ export function createTeamInvites(db, { rest, guildId, clock = Date.now }) {
         const timestamp = new Date(clock()).toISOString();
         const expired = expire.run(timestamp, guildId, userId, timestamp, inviteId, inviteId).changes;
         const invite = recipient.get(guildId, userId, inviteId);
-        if (invite?.team_state !== 'active') return { reason: 'invite_invalid' };
+        if (invite?.team_state !== 'active' || invite.leadership_review_at) return { reason: 'invite_invalid' };
         if (invite.state === 'EXPIRED') {
           const outcome = { reason: 'invite_expired', result: 'denied' };
           if (expired) audit?.persist(outcome, inviteId);

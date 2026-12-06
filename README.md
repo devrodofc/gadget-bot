@@ -52,6 +52,8 @@ Preencha o `.env` em um editor local.
 
 Mantenha o token no ambiente local e fora do Git. Confirme que `DISCORD_GUILD_ID` aponta para o servidor de testes onde o bot está instalado. Deixe **Interactions Endpoint URL** em branco no Developer Portal para receber as interações pelo Gateway. [Discord Developer Portal](https://discord.com/developers/applications)
 
+Na aplicação de testes, abra **Bot → Privileged Gateway Intents** e habilite **Server Members Intent**. O bot usa essa intent para receber saídas, expulsões e banimentos do servidor. A alteração dispensa permissões de moderação e intents de presença ou conteúdo de mensagens. [Intents privilegiadas do Discord](https://docs.discord.com/developers/events/gateway#enabling-privileged-intents)
+
 ## Registro de comandos
 
 ```bash
@@ -74,7 +76,7 @@ Se a criação ou a edição do painel ficar sem confirmação, a reserva perman
 ## Consultas de equipes
 
 - **Minha equipe** exibe a equipe ativa, o líder, a ocupação, o recrutamento, os integrantes e os canais disponíveis. Sem equipe, orienta a usar a Central. Se houver uma criação incompleta, exibe o estado pendente.
-- **Buscar equipes** lista até cinco equipes ativas por página, incluindo abertas, fechadas e lotadas. A navegação atualiza os resultados e fica restrita à conta que iniciou a consulta. A busca usa resumos para descrições longas e pode indicar cargos adicionais com `+N` para respeitar os limites do Discord. [Limites dos componentes do Discord](https://docs.discord.com/developers/components/reference)
+- **Buscar equipes** lista até cinco equipes ativas por página, incluindo abertas, fechadas e lotadas. Equipes com liderança em revisão ficam fora da busca e exibem o aviso em **Minha equipe**. A navegação atualiza os resultados e fica restrita à conta que iniciou a consulta. A busca usa resumos para descrições longas e pode indicar cargos adicionais com `+N` para respeitar os limites do Discord. [Limites dos componentes do Discord](https://docs.discord.com/developers/components/reference)
 
 Para validar, abra **Minha equipe** com uma conta participante e outra sem equipe. Confirme que o líder tem coroa, a contagem bate com os integrantes e os canais abrem pelo link. Depois, abra **Buscar equipes** com mais de cinco equipes ativas no servidor de testes, use **Próxima** e **Anterior**, e confira os limites da navegação, os estados de recrutamento e a ausência dos canais privados. Com o canal de auditoria configurado, confira os registros das consultas e da paginação.
 
@@ -221,10 +223,10 @@ As intervenções exigem que a conta esteja em `DISCORD_ADMIN_USER_IDS`. As perm
 | Comando | Regras |
 | --- | --- |
 | `/admin equipe adicionar equipe membro motivo` | Ignora capacidade, recrutamento fechado, cooldown e convite. Preserva o cooldown existente, cancela convites incompatíveis e bloqueia membros já vinculados a qualquer equipe. |
-| `/admin equipe remover equipe membro motivo [novo-lider]` | Revoga o cargo e aplica cooldown de 24 horas. Ao remover o líder, exige um sucessor que já tenha o vínculo e o cargo da equipe. A transferência e a remoção são gravadas juntas e os convites do antigo líder são invalidados. Para o líder que está sozinho, use `/admin equipe excluir`. |
+| `/admin equipe remover equipe motivo (membro ou membro-id) [novo-lider]` | Aceita uma menção ou o ID Discord, inclusive de quem saiu do servidor. Exige motivo e confirmação privada. Aplica cooldown de 24 horas. Ao remover o líder, exige um sucessor que já tenha o vínculo e o cargo da equipe. A transferência e a remoção são gravadas juntas e os convites do antigo líder são invalidados. Para o líder que está sozinho, use `/admin equipe excluir`. |
 | `/admin membro resetar-cooldown membro motivo` | Mostra o término original e remove somente o cooldown ativo apresentado na confirmação. Vínculos, cargos e convites são preservados. |
 
-Para adicionar ou remover, use o autocomplete e selecione a equipe ativa. O bot verifica o vínculo, as reservas, a identidade no servidor, o cargo registrado e a hierarquia antes da alteração. Adições administrativas podem levar a ocupação acima de seis. A entrada comum continua sujeita à capacidade. A auditoria registra o motivo, as recusas, os cancelamentos e as recuperações sem notificar usuários por menção.
+Para adicionar ou remover, use o autocomplete e selecione a equipe ativa. O bot verifica o vínculo, as reservas, a identidade no servidor, o cargo registrado e a hierarquia antes da alteração. Adições administrativas podem levar a ocupação acima de seis. A entrada comum continua sujeita à capacidade. O bot usa uma consulta direta para confirmar a ausência antes de dispensar a retirada do cargo. Um membro presente com cargo divergente exige revisão. Para resolver uma liderança já em revisão, o antigo líder que voltou sem o cargo pode ter seu vínculo removido na mesma operação que elege o sucessor. A auditoria registra o motivo, as recusas, os cancelamentos e as recuperações sem notificar usuários por menção.
 
 ### Recuperar intervenção administrativa
 
@@ -363,7 +365,7 @@ Exigem uma conta em `DISCORD_ADMIN_USER_IDS`. Consulte as [regras de intervenç�
 | Comando | Descrição |
 | --- | --- |
 | `/admin equipe adicionar equipe membro motivo` | Adiciona um integrante ignorando restrições de ingresso. |
-| `/admin equipe remover equipe membro motivo [novo-lider]` | Remove administrativamente um integrante. |
+| `/admin equipe remover equipe motivo (membro ou membro-id) [novo-lider]` | Remove administrativamente um integrante. |
 | `/admin membro resetar-cooldown membro motivo` | Remove a restrição de entrada de 24 horas. |
 | `/admin painel publicar` | Publica ou atualiza o painel de equipes no canal configurado. |
 | `/admin equipe excluir equipe motivo` | Exclui administrativamente uma equipe e seus recursos e permite retomar exclusões pendentes. |

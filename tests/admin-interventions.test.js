@@ -198,7 +198,7 @@ function slash(t, sequence, subcommand = 'adicionar', actor = admin) {
     memberPermissions: { has: () => true }, isChatInputCommand: () => true,
     options: { getSubcommandGroup: () => subcommand === 'resetar-cooldown' ? 'membro' : 'equipe',
       getSubcommand: () => subcommand, getUser: (key) => key === 'membro' ? { id: player } : null,
-      getString: (key) => key === 'equipe' ? teamId : '@everyone <@123> motivo' },
+      getString: (key) => ({ equipe: teamId, motivo: '@everyone <@123> motivo' })[key] ?? null },
     reply: t.mock.fn(), deferReply: t.mock.fn(), editReply: t.mock.fn() };
 }
 

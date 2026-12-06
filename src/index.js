@@ -1,4 +1,4 @@
-import { Client, Events, GatewayIntentBits, REST, Status } from 'discord.js';
+import { Client, Events, GatewayIntentBits, Partials, REST, Status } from 'discord.js';
 import { commands } from './commands/registry.js';
 import { readConfig } from './config/env.js';
 import { openDatabase } from './database/connection.js';
@@ -16,12 +16,17 @@ import { createTeamManagement } from './modules/teams/management.js';
 import { createManagementHandler } from './interactions/team-management.js';
 import { createTeamDeletion } from './modules/teams/deletion.js';
 import { createDeletionHandler } from './interactions/team-deletion.js';
+import { createMemberReconciliation } from './modules/teams/reconciliation.js';
 import { createAuditService } from './services/audit.js';
 import { logger } from './services/logger.js';
 
 const { token, guildId, logChannelId, adminUserIds, teamPanelChannelId, recruitmentRoleIds } = readConfig();
 // Guilds fornece a topologia dos canais, inclusive os canais ofuscados para o bot.
-const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [] } });
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+  partials: [Partials.GuildMember],
+  allowedMentions: { parse: [] },
+});
 const pending = new Set();
 let stopping = false;
 
@@ -81,6 +86,38 @@ async function start() {
     const checkTeamPrivacy = createTeamChannelPrivacy(database, {
       rest: client.rest, guildId, botUserId: () => client.user?.id, everyonePermissions,
     });
+    const available = () => {
+      const guild = client.guilds.cache.get(guildId);
+      return !stopping && client.isReady() && guild?.available && guild.shard?.status === Status.Ready;
+    };
+    const reconciliation = createMemberReconciliation(database, { guildId, rest: client.rest, recordAudit, checkTeamPrivacy, available });
+    let reconciling = false;
+    let scanRequested = false;
+    let drainRequested = false;
+    function scheduleReconciliation(scan = false) {
+      if (!available()) return;
+      scanRequested ||= scan;
+      drainRequested = true;
+      if (reconciling) return;
+      reconciling = true;
+      const task = (async () => {
+        while (available() && drainRequested) {
+          drainRequested = false;
+          if (scanRequested) {
+            scanRequested = false;
+            await reconciliation.scan();
+          }
+          reconciliation.drain();
+          await reconciliation.publish();
+        }
+      })().catch(() => logger.error('Falha operacional na reconciliação de integrantes.'))
+        .finally(() => {
+          reconciling = false;
+          pending.delete(task);
+          if (drainRequested) scheduleReconciliation();
+        });
+      pending.add(task);
+    }
     const participation = createTeamParticipation(database, { writer: publisher, guildId, checkTeamPrivacy });
     const interventions = createAdminInterventions(database, { participation, guildId, adminUserIds, rest: client.rest,
       botUserId: () => client.user?.id, recruitmentRoleIds });
@@ -104,6 +141,22 @@ async function start() {
 
     client.once(Events.ClientReady, () => {
       if (!stopping) logger.info('Bot GADGET conectado ao Discord.');
+      scheduleReconciliation(true);
+    });
+    for (const event of [Events.GuildAvailable, Events.GuildCreate]) {
+      client.on(event, (guild) => {
+        if (guild.id === guildId) scheduleReconciliation(true);
+      });
+    }
+    client.on(Events.GuildMemberRemove, (member) => {
+      if (stopping || member.guild.id !== guildId || member.id === client.user?.id) return;
+      try {
+        reconciliation.memberRemoved(member.guild.id, member.id);
+        scheduleReconciliation();
+      } catch {
+        logger.error('Falha ao registrar saída de integrante. Solicitando verificação do servidor.');
+        scheduleReconciliation(true);
+      }
     });
     client.on(Events.Error, () => logger.error('Erro no cliente Discord.'));
     client.on(Events.ShardError, () => logger.error('Erro na conexão com o Gateway do Discord.'));
@@ -119,7 +172,10 @@ async function start() {
         adminUserIds, teamPanel, teamCreation, teamQueries, handleParticipation, participation, teamInvites, inviteWriter: publisher, teamManagement, teamDeletion, teamInterventions,
       })
         .catch(() => logger.error('Falha operacional ao tratar uma interação.'))
-        .finally(() => pending.delete(task));
+        .finally(() => {
+          pending.delete(task);
+          if (!stopping && interaction.guildId === guildId && reconciliation.hasDeferred()) scheduleReconciliation();
+        });
       pending.add(task);
     });
 

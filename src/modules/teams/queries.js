@@ -19,7 +19,7 @@ export function createTeamQueries(database, { rest, guildId }) {
   const renaming = database.prepare('SELECT 1 FROM team_renames WHERE team_id = ?');
   const teamPending = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND team_id = ?');
   const browse = database.prepare(`
-    WITH active AS (SELECT id, name, description, recruitment, capacity FROM teams WHERE guild_id = ? AND state = 'active'),
+    WITH active AS (SELECT id, name, description, recruitment, capacity FROM teams WHERE guild_id = ? AND state = 'active' AND leadership_review_at IS NULL),
     totals AS (SELECT COUNT(*) AS total FROM active)
     SELECT active.*, total, (SELECT COUNT(*) FROM team_members WHERE guild_id = ? AND team_id = active.id) AS occupied,
       (SELECT COUNT(*) FROM team_participation_operations WHERE guild_id = ? AND team_id = active.id AND kind = 'join') AS reserved

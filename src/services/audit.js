@@ -12,6 +12,7 @@ import { cooldownLabels } from '../modules/teams/cooldowns.js';
 import { isTeamId, participationMessages } from '../modules/teams/participation.js';
 import { auditLogMessage } from '../templates/audit-log.js';
 import { channelPrivacyIssue, everyonePrivacyIssue } from './channel-privacy.js';
+import { reconciliationReasons, reconciliationTitles } from '../modules/teams/member-presence.js';
 import { logger } from './logger.js';
 
 const summaries = {
@@ -29,6 +30,8 @@ const reasons = {
 };
 
 const uuidPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const isAuditTimestamp = (date) => typeof date === 'string' &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(date) && Number.isFinite(Date.parse(date));
 const creationStages = new Set(['reserved', 'role', 'category', ...teamChannels.map(({ purpose }) => purpose), 'assign_role', 'finalize']);
 
 function participationMetadata({ action, origin, result, metadata }) {
@@ -37,8 +40,7 @@ function participationMetadata({ action, origin, result, metadata }) {
   if (action === 'team.cooldown') {
     if (result !== 'success' || !cooldown || !Object.hasOwn(cooldownLabels, cooldown.reason)) return;
     const { started_at, expires_at } = cooldown;
-    if (![started_at, expires_at].every((date) => typeof date === 'string' &&
-        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(date) && Number.isFinite(Date.parse(date)))) return;
+    if (![started_at, expires_at].every(isAuditTimestamp)) return;
     return { cooldown: { started_at, expires_at, reason: cooldown.reason } };
   }
   if (result === 'success') {
@@ -56,6 +58,15 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
   const admins = authorized.slice(0, 100);
   const commandNames = new Set(commands.flatMap((command) => commandEntries(command).map(({ path }) => path)));
   const actions = new Map([
+    ...Object.keys(reconciliationTitles).map((action) => [action, ({ origin, result, metadata }) => {
+      if (origin !== 'automatic' || result !== (action === 'team.reconcile.failure' ? 'failure' : 'success') || !metadata) return;
+      const { name, occupied, capacity, leadership, reason, cooldownEnd } = metadata;
+      if (typeof name !== 'string' || normalizeTeamName(name)?.name !== name ||
+          !Number.isSafeInteger(occupied) || occupied < 0 || !Number.isSafeInteger(capacity) || capacity < 1 ||
+          !['registered', 'review'].includes(leadership) || !Object.hasOwn(reconciliationReasons, reason)) return;
+      return { name, occupied, capacity, leadership, reason,
+        ...(action === 'team.reconcile.cooldown' && isAuditTimestamp(cooldownEnd) ? { cooldownEnd } : {}) };
+    }]),
     ['operation.intent', ({ origin, result, metadata }) => {
       if (['slash_command', 'modal', 'button'].includes(origin) && result === 'info' &&
           typeof metadata?.kind === 'string' && /^[a-z_.]{3,40}$/.test(metadata.kind)) return { kind: metadata.kind };
@@ -63,7 +74,7 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
     ...['join', 'leave', 'reset', 'leadership', 'denied', 'failure', 'cancelled', 'recovered'].map((action) =>
       [`team.admin.${action}`, ({ origin, metadata }) => {
         if (!['button', 'slash_command'].includes(origin) || !metadata) return;
-        const { kind, motive, name, capacity, occupied, reason, successor, cooldownEnd, operationId, status } = metadata;
+        const { kind, motive, name, capacity, occupied, reason, successor, cooldownEnd, operationId, status, leadership } = metadata;
         return {
           ...(['join', 'leave', 'reset'].includes(kind) ? { kind } : {}),
           ...(cleanMotive(motive) ? { motive: cleanMotive(motive) } : {}),
@@ -72,10 +83,10 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
           ...(Number.isSafeInteger(occupied) && occupied > 0 ? { occupied } : {}),
           ...(Object.hasOwn(interventionMessages, reason) || Object.hasOwn(participationMessages, reason) ? { reason } : {}),
           ...(isSnowflake(successor) ? { successor } : {}),
-          ...(typeof cooldownEnd === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(cooldownEnd) &&
-            Number.isFinite(Date.parse(cooldownEnd)) ? { cooldownEnd } : {}),
+          ...(isAuditTimestamp(cooldownEnd) ? { cooldownEnd } : {}),
           ...(isTeamId(operationId) ? { operationId } : {}),
           ...(['cancelled', 'recovered'].includes(status) ? { status } : {}),
+          ...(leadership === 'resolved' ? { leadership } : {}),
         };
       }]),
     ['team.delete', ({ origin, metadata }) => {
@@ -162,9 +173,10 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
   const insert = database.prepare(`
     INSERT INTO audit_logs (
       id, occurred_at, guild_id, interaction_id, actor_user_id, channel_id, target_user_id,
-      team_id, action, origin, result, reason, metadata, operation_id, publication_pending
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      team_id, action, origin, result, reason, metadata, operation_id, publication_pending, automatic_key
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (guild_id, interaction_id, action) DO NOTHING
+    ON CONFLICT (guild_id, automatic_key, action) WHERE automatic_key IS NOT NULL DO NOTHING
   `);
 
   const insertIntent = database.prepare(`
@@ -179,17 +191,26 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
 
   const claim = database.prepare(`
     UPDATE audit_logs SET publication_pending = 0
-    WHERE guild_id = ? AND interaction_id = ? AND action = ? AND result = ? AND publication_pending = 1
+    WHERE id = (SELECT id FROM audit_logs WHERE guild_id = ?
+      AND ((? IS NOT NULL AND interaction_id = ?) OR (? IS NOT NULL AND automatic_key = ?))
+      AND action = ? AND result = ? AND publication_pending = 1)
     RETURNING id, occurred_at AS occurredAt, guild_id AS guildId, interaction_id AS interactionId,
       actor_user_id AS actorUserId, channel_id AS channelId, target_user_id AS targetUserId, team_id AS teamId,
       action, origin, result, reason, metadata
   `);
 
+  const automaticPending = database.prepare(`SELECT automatic_key, action, result FROM audit_logs
+    WHERE guild_id = ? AND automatic_key IS NOT NULL AND publication_pending = 1 ORDER BY rowid`);
+
   function project(event) {
-    const { interactionId, actorUserId = null, channelId = null, targetUserId = null, teamId = null,
+    const { interactionId = null, automaticKey = null, actorUserId = null, channelId = null, targetUserId = null, teamId = null,
       action, origin, result, operationId = null } = event;
     const metadata = actions.get(action)?.(event);
-    if (event.guildId !== guildId || !isSnowflake(guildId) || !isSnowflake(interactionId) ||
+    const validIdentity = origin === 'automatic'
+      ? interactionId === null && actorUserId === null && channelId === null && isSnowflake(targetUserId) && teamId !== null &&
+        typeof automaticKey === 'string' && /^[a-f0-9]{64}$/.test(automaticKey)
+      : automaticKey === null && isSnowflake(interactionId);
+    if (event.guildId !== guildId || !isSnowflake(guildId) || !validIdentity ||
         (actorUserId !== null && !isSnowflake(actorUserId)) || (channelId !== null && !isSnowflake(channelId)) ||
         (targetUserId !== null && !isSnowflake(targetUserId)) ||
         (teamId !== null && !(typeof teamId === 'string' && uuidPattern.test(teamId))) ||
@@ -197,11 +218,11 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
         typeof result !== 'string' || !Object.hasOwn(summaries, result) || !metadata) {
       throw new Error('Evento de auditoria inválido.');
     }
-    return { interactionId, actorUserId, channelId, targetUserId, teamId, action, origin, result, operationId, metadata };
+    return { interactionId, automaticKey, actorUserId, channelId, targetUserId, teamId, action, origin, result, operationId, metadata };
   }
 
   function persist(projected, publish = true) {
-    const { interactionId, actorUserId, channelId, targetUserId, teamId, action, origin, result, operationId, metadata } = projected;
+    const { interactionId, automaticKey, actorUserId, channelId, targetUserId, teamId, action, origin, result, operationId, metadata } = projected;
     if (action === 'operation.intent') {
       if (!database.isTransaction || !operationId) throw new Error('Intenção exige uma reserva transacional.');
       return insertIntent.run(guildId, interactionId, operationId, metadata.kind,
@@ -210,8 +231,8 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
     const reason = metadata.reason ?? (action === 'team_panel.button' && result === 'denied' ? 'inactive_panel' : reasons[result]);
     const { changes } = insert.run(randomBytes(16).toString('base64url'), new Date().toISOString(), guildId,
       interactionId, actorUserId, channelId, targetUserId, teamId, action, origin, result, reason,
-      JSON.stringify(metadata), operationId, publish ? 1 : 0);
-    if (changes === 0 && database.isTransaction) throw new Error('Evento de auditoria já registrado.');
+      JSON.stringify(metadata), operationId, publish ? 1 : 0, automaticKey);
+    if (changes === 0 && automaticKey === null && database.isTransaction) throw new Error('Evento de auditoria já registrado.');
     return changes;
   }
 
@@ -220,19 +241,27 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
     try {
       if (database.isTransaction) throw new Error('Publicação exige uma transação concluída.');
       const projected = project(event);
-      const claimEvent = () => claim.get(guildId, projected.interactionId, projected.action, projected.result);
+      const claimEvent = () => claimRecord(projected.interactionId, projected.automaticKey, projected.action, projected.result);
       record = claimEvent();
       if (!record) {
         if (!persist(projected)) return;
         record = claimEvent();
       }
       if (!record) return;
-      record.metadata = JSON.parse(record.metadata);
     } catch {
       logger.error('Falha ao gravar o evento de auditoria no SQLite.');
       return;
     }
 
+    await publish(record);
+  }
+
+  function claimRecord(interactionId, automaticKey, action, result) {
+    return claim.get(guildId, interactionId, interactionId, automaticKey, automaticKey, action, result);
+  }
+
+  async function publish(record) {
+    record.metadata = JSON.parse(record.metadata);
     summaries[record.result]();
     if (!logChannelId) return;
 
@@ -245,7 +274,8 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
       }
 
       // O envio passa pela validação das permissões efetivas na API do Discord.
-      const notifyAdmins = ['team.manage.expel', 'team.manage.rename'].includes(record.action) && record.result === 'success';
+      const notifyAdmins = ['team.reconcile.review', 'team.reconcile.failure'].includes(record.action) ||
+        (record.result === 'success' && ['team.manage.expel', 'team.manage.rename'].includes(record.action));
       const issue = (everyonePermissions && everyonePrivacyIssue(await everyonePermissions(signal))) ??
         channelPrivacyIssue(channel, guildId, [...authorized, botUserId?.()].filter(isSnowflake));
       if (issue) {
@@ -257,6 +287,13 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
       logger.warn('Canal de auditoria indisponível ou sem permissão de envio. Registro preservado no SQLite.');
     }
   }
+  recordAudit.flushAutomatic = async (canContinue) => {
+    for (const { automatic_key, action, result } of automaticPending.all(guildId)) {
+      if (!canContinue()) break;
+      const record = claimRecord(null, automatic_key, action, result);
+      if (record) await publish(record);
+    }
+  };
   recordAudit.persist = (event, publish) => {
     if (!database.isTransaction) throw new Error('Persistência de mutação exige transação SQLite.');
     return persist(project(event), publish);

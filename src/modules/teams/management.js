@@ -23,7 +23,7 @@ export function cleanMotive(value) {
 export function createTeamManagement(db, config) {
   const { guildId, rest, recruitmentRoleIds = [] } = config;
   const rename = createTeamRename(db, config);
-  const find = db.prepare("SELECT * FROM teams WHERE guild_id = ? AND leader_id = ? AND state = 'active'");
+  const find = db.prepare("SELECT * FROM teams WHERE guild_id = ? AND leader_id = ? AND state = 'active' AND leadership_review_at IS NULL");
   const findMember = db.prepare('SELECT joined_at FROM team_members WHERE guild_id = ? AND team_id = ? AND user_id = ?');
   const operations = db.prepare('SELECT kind, invite_id, admin_motive FROM team_participation_operations WHERE guild_id = ? AND team_id = ?');
   const findRoles = db.prepare('SELECT role_id FROM team_recruitment_roles WHERE team_id = ?');

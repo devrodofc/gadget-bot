@@ -40,8 +40,9 @@ export const admin = {
       options: [teamOption, memberOption, motiveOption],
     }, {
       type: Subcommand, name: 'remover',
-      description: 'Remove administrativamente um integrante.',
-      options: [teamOption, memberOption, motiveOption,
+      description: 'Remove um integrante por menção ou ID, inclusive se estiver fora do servidor.',
+      options: [teamOption, motiveOption, { ...memberOption, required: false },
+        { type: Text, name: 'membro-id', description: 'ID Discord do integrante, em vez da menção.', min_length: 17, max_length: 20 },
         { type: User, name: 'novo-lider', description: 'Sucessor obrigatório ao remover o líder com outros integrantes.' }],
     }],
   }, {

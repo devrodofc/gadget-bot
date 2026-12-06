@@ -52,6 +52,7 @@ export function createDeletionStore(database, guildId) {
   function snapshot({ actor, mode, target }) {
     const team = target ? byId.get(guildId, target) : byLeader.get(guildId, actor);
     if (!team) return { reason: 'deletion_missing' };
+    if (mode === 'leader' && team.leadership_review_at) return { team, reason: 'deletion_review' };
     if (mode === 'leader' && team.leader_id !== actor) return { reason: 'deletion_denied' };
     const prior = reservation.get(team.id, guildId);
     if (prior?.state === 'running') return { team, reason: 'deletion_busy' };
