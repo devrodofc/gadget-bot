@@ -50,6 +50,58 @@ No checkout de testes, use `npm start` e aguarde **Bot GADGET conectado ao Disco
 
 Acompanhe o estado com `systemctl status gadget-bot.service` e as mensagens com `journalctl -u gadget-bot.service -f`. A unidade reinicia em caso de falha e limita as tentativas. A parada envia `SIGTERM` e tem prazo de 90 segundos. Após um encerramento forçado, revise as reservas. Monitore o crescimento do SQLite, falhas do Gateway ou de privacidade, tempo das reservas e disponibilidade de espaço para dados e backups. [Diagnóstico de falhas](recuperacao.md#diagnóstico-e-precauções)
 
+## Sprint 15 — homologação experimental na Vercel Daemons
+
+O experimento usa um projeto Vercel Hobby dedicado a uma aplicação Discord instalada exclusivamente no servidor de testes autorizado. A Vercel Daemons está em beta público e executa daemons apenas no ambiente chamado **Production** do projeto Vercel. Use esse ambiente do projeto experimental com credenciais e IDs de testes. Comece com um SQLite novo e use dados descartáveis durante todo o ensaio. [Visão geral da Vercel Daemons](https://vercel.com/docs/daemons)
+
+### Configuração e deploy manual
+
+1. Crie um projeto Hobby dedicado (por exemplo, `gadget-bot-homologacao`), sem integração Git para deploy automático. Mantenha a raiz na raiz do repositório. O [`vercel.json`](../vercel.json) define `gadget-bot` com o [`Dockerfile`](../Dockerfile) como entrada, uma instância em `iad1`, 1 GiB de RAM, 1 vCPU e 90 segundos para o encerramento gracioso. O daemon usa o Gateway de saída e não escuta portas. A saída estática separada, `vercel-static`, contém apenas uma página 404 genérica gerada pelo build. [Referência de configuração](https://vercel.com/docs/daemons/config-reference)
+2. Em **Settings → Environment Variables**, configure as variáveis da tabela abaixo para **Production**. Marque `DISCORD_TOKEN` como **Sensitive**. O Node recebe os valores no ambiente do processo. A Vercel também repassa as variáveis como argumentos de build, por isso o Dockerfile não declara nem consome argumentos para elas. Mantenha o token fora do contexto de build, da linha de comando e dos logs. [Variáveis sensíveis](https://vercel.com/docs/environment-variables/sensitive-environment-variables)
+3. Confirme o ID da aplicação e o ID do servidor de testes. Em um checkout local de testes, use o [procedimento de registro](../README.md#registro-de-comandos) se os comandos ainda não estiverem registrados. Pare qualquer execução que use a mesma aplicação Discord, inclusive local ou em systemd, e confirme o encerramento.
+4. Após aprovação, use uma cópia limpa da revisão aprovada, contendo apenas arquivos versionados e revisados. Confira que ela está sem `.env`, bancos, backups ou outras credenciais. Com a Vercel CLI, vincule essa cópia ao projeto experimental com `vercel link` e confira o nome do projeto e o escopo selecionados. Execute manualmente `vercel deploy --prod` nessa cópia. Use o build remoto da Vercel. [Deploy pela CLI](https://vercel.com/docs/cli/deploy)
+
+| Variável | Obrigatória | Valor no projeto experimental |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | Sim | Token da aplicação de testes. |
+| `DISCORD_CLIENT_ID` | Sim | ID da aplicação de testes. |
+| `DISCORD_GUILD_ID` | Sim | ID do servidor de testes autorizado. |
+| `DISCORD_LOG_CHANNEL_ID` | Não | ID do canal privado de auditoria de testes. Configure para validar a publicação da auditoria. |
+| `DISCORD_ADMIN_USER_IDS` | Não | IDs das contas administrativas de testes, separados por vírgulas. Configure ao menos uma conta para validar o painel. |
+| `DISCORD_TEAM_PANEL_CHANNEL_ID` | Não | ID do canal da Central de Equipes de testes. Configure para validar o painel. |
+| `DISCORD_TEAM_RECRUITMENT_ROLE_IDS` | Não | Até 25 IDs de cargos de recrutamento de testes, separados por vírgulas. |
+
+### Logs, cotas e interrupção
+
+- Em **Daemons → gadget-bot**, acompanhe instâncias, reinícios e consumo de CPU e memória. Em **Logs**, filtre por `daemon:gadget-bot` para ver o `stdout` e `stderr` do bot. Confira `Banco SQLite inicializado. Conectando ao Discord.` e `Bot GADGET conectado ao Discord.`. [Logs e uso do daemon](https://vercel.com/docs/daemons/managing-daemons#viewing-daemon-logs)
+- O Hobby oferece instâncias de 1 ou 2 GiB com 1 vCPU e cotas mensais por equipe de **5 horas de CPU ativa** e **420 GB-horas de memória provisionada**, compartilhadas entre os projetos. A memória conta enquanto a instância estiver ligada, inclusive ociosa. Ao atingir uma das cotas, a Vercel para os daemons da equipe até o início do próximo mês em UTC ou a mudança para Pro. Use janelas curtas de teste e confira a cota antes de iniciar. A beta usa Linux `amd64`, sem autoscaling ou execução em Preview. [Limites da Vercel Daemons](https://vercel.com/docs/daemons/limits)
+- Para interromper, abra **Daemons → gadget-bot → Scale**, defina **0** em todas as regiões e confirme em **Scale Daemon**. Aguarde zero instâncias e procure `Conexão com o Discord encerrada.` e `Banco SQLite encerrado.` nos logs. A Vercel envia `SIGTERM` e pode forçar a saída ao fim dos 90 segundos. O ajuste manual permanece nos próximos deploys. Para retomar, use **Clear scaling overrides** após confirmar que nenhuma outra instância usa a aplicação de testes. [Parada e escala](https://vercel.com/docs/daemons/managing-daemons#stopping-a-daemon)
+
+### SQLite efêmero e operação com uma instância
+
+O SQLite é gravado em `/app/data/gadget.sqlite` dentro do container. A Vercel Daemons não oferece armazenamento local persistente. Considere perdidos os dados a cada reinício, substituição ou novo deploy, incluindo vínculos, painel, cooldowns, reservas e auditoria local. Os cargos, canais e mensagens criados no Discord sobrevivem ao container. Antes de recomeçar com um banco vazio, revise e limpe os recursos descartáveis da rodada anterior no servidor de testes. [Limites de persistência](https://vercel.com/docs/daemons/limits#unsupported-features)
+
+Duas instâncias com o mesmo token podem processar o mesmo evento ou interação, executar ações concorrentes no Discord e manter bancos divergentes. A Vercel pode sobrepor versões durante deploys e rollbacks, mesmo com uma instância configurada. Antes de atualizar ou reverter, aplique a escala zero, aguarde a parada completa, faça o deploy ou rollback, revise os recursos do Discord e só então limpe o ajuste manual para retomar com uma instância. [Comportamento durante deploys](https://vercel.com/docs/daemons/managing-daemons#deploying-changes-to-a-daemon)
+
+### Roteiro de homologação
+
+1. No checkout de testes, execute `npm ci` e `npm test`. Com Docker disponível, construa e verifique a imagem sem carregar credenciais. O segundo comando roda sem rede, verifica o UID e abre e fecha um SQLite novo em um container descartável.
+
+   ```bash
+   docker build --platform linux/amd64 -t gadget-bot:sprint15 .
+   docker run --rm --platform linux/amd64 --network none \
+     --entrypoint node gadget-bot:sprint15 --input-type=module -e '
+       import { openDatabase } from "./src/database/connection.js";
+       if (process.getuid() === 0) throw new Error("O container está rodando como root.");
+       const db = openDatabase();
+       db.close();
+     '
+   ```
+
+2. Faça o deploy manual no projeto experimental. Em **Daemons**, confira uma única instância de `gadget-bot` em `iad1` com 1 GiB. Acompanhe os logs até a inicialização do SQLite e a conexão ao Gateway. No domínio do deploy, verifique que `/src/index.js`, `/package.json`, `/data/gadget.sqlite` e `/.env` retornam 404 ou são bloqueados pela proteção do deploy.
+3. Somente no Discord de testes, compare `/help` entre uma conta administrativa e uma conta comum. Publique a Central com `/admin painel publicar`, crie e exclua uma equipe descartável e confira que os registros chegam ao canal privado de auditoria e que a conta comum não pode vê-lo. Acompanhe a conexão e os reinícios em **Daemons** durante a janela de testes.
+4. Pare o daemon pela escala zero e confirme o fechamento do SQLite nos logs. Se for ensaiar a retomada, faça-a com recursos descartáveis e verifique como a inicialização se comporta com o banco vazio. Ao encerrar a homologação, deixe a escala em zero e registre a revisão, o período da janela, os resultados e eventuais falhas.
+
 ## SQLite e migrações
 
 A inicialização abre ou cria `data/gadget.sqlite`, habilita chaves estrangeiras e aplica as migrações em ordem, em uma transação, antes de conectar ao Discord. `schema_migrations` guarda o histórico e os checksums. Uma falha reverte o lote e um histórico incompatível interrompe a inicialização. Evolua o banco por novas migrações numeradas.

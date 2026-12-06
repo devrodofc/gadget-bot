@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "mkdir vercel-static && printf '%s\\n' 'Not found' > vercel-static/404.html",
+  "outputDirectory": "vercel-static",
+  "daemons": {
+    "gadget-bot": {
+      "root": ".",
+      "entrypoint": "Dockerfile",
+      "instances": { "iad1": 1 },
+      "resources": { "requests": { "memory": "1Gi" } },
+      "terminationGracePeriodSeconds": 90
+    }
+  }
+}
