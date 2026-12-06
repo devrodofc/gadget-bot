@@ -10,27 +10,51 @@
 
 Cada checkout usa o banco do seu diretório `data/`. Comece com um banco novo para a aplicação oficial. Para mover uma instância já existente, restaure somente um backup do mesmo ambiente. Os testes automatizados usam mocks do Discord e bancos em memória ou arquivos temporários. Execute-os sem carregar `.env` e reserve os testes manuais ao servidor de testes.
 
-## Execução local
+## Configuração do Discord Developer Portal
 
-Na raiz do checkout de testes, confirme a versão de Node.js 24 LTS e do npm conforme [package.json](../package.json). Instale com `npm ci`, configure as [variáveis de ambiente](../README.md#configuração) e execute `npm start`. O comando aplica migrações e inicia o Gateway. Registre comandos com `npm run deploy:commands` na primeira instalação ou quando o registro mudar. Aguarde a confirmação de conexão e teste `/help`. Para parar, pressione **Ctrl+C** e aguarde `Banco SQLite encerrado.`.
+1. No [Discord Developer Portal](https://discord.com/developers/applications), use uma aplicação por ambiente. Copie o **Application ID** de **General Information** e guarde o token de **Bot** no `.env` correspondente. Restrinja a instalação da aplicação oficial ao responsável autorizado e mantenha **Public Bot** desativado.
+2. Deixe **Interactions Endpoint URL** em branco para receber interações via Gateway. Configure a instalação no servidor com os escopos `bot` e `applications.commands`. Confirme o destino antes de instalar. [Autorização do Discord](https://docs.discord.com/developers/topics/oauth2#bot-authorization-flow)
+3. O código usa `Guilds`, necessária para a topologia de canais, e `GuildMembers`, necessária para a saída de integrantes. Em **Bot → Privileged Gateway Intents**, habilite **Server Members Intent**. **Presence Intent** e **Message Content Intent** podem ficar desativadas. [Gateway Intents](https://docs.discord.com/developers/events/gateway#gateway-intents)
 
-## Reconciliação de integrantes e liderança
+## Permissões e hierarquia
 
-Habilite **Server Members Intent** em **Bot → Privileged Gateway Intents** na aplicação de testes. Registre o novo formato de `/admin equipe remover` com `npm run deploy:commands` no servidor configurado e inicie com `npm start`. A migração `012_member_reconciliation.sql` mantém as revisões de liderança, as saídas aguardando operações pendentes e os identificadores de deduplicação da auditoria. [Evento Guild Member Remove](https://docs.discord.com/developers/events/gateway-events#guild-member-remove)
+Posicione o cargo do bot acima dos cargos de equipe que ele gerencia. Para criação e gestão, conceda **Gerenciar cargos**, **Gerenciar canais**, **Ver canal**, **Enviar mensagens**, **Ler histórico de mensagens**, **Anexar arquivos**, **Inserir links**, **Adicionar reações**, **Conectar** e **Falar**. Use permissões específicas e mantenha **Administrador** desativado para o bot. A leitura do log de auditoria do Discord para investigação cabe à conta humana autorizada. [Permissões do Discord](https://docs.discord.com/developers/topics/permissions)
 
-- A saída de um integrante comum encerra o vínculo, libera a vaga e inicia cooldown de 24 horas na mesma transação que grava a auditoria. A duração conta da confirmação da saída. Valem as regras anteriores de criação, convites e entrada voluntária. O retorno ao servidor mantém o cooldown e o antigo vínculo permanece encerrado.
-- A saída do líder coloca a equipe em revisão persistente. Canais, mensagens, cargos e os demais vínculos ficam disponíveis. Novos ingressos, convites e ações do líder ficam bloqueados, inclusive se ele voltar. Os integrantes veem o aviso em **Minha equipe** e, quando a privacidade é confirmada, no canal geral da equipe. O canal privado de auditoria notifica somente `DISCORD_ADMIN_USER_IDS`.
-- Com uma conta autorizada, selecione a equipe no autocomplete de `/admin equipe remover`, informe a menção **ou** `membro-id` do líder, indique em `novo-lider` um membro atual que possua o cargo da equipe e informe o motivo. Confirme na resposta privada. O bot revalida a equipe, a associação, o sucessor e o estado no Discord. A sucessão invalida as confirmações e convites do antigo líder e encerra a revisão. Para um líder sozinho, use `/admin equipe excluir` e confirme a exclusão dos recursos.
-- Ao conectar com o servidor disponível, o bot consulta os IDs registrados no SQLite sequencialmente pelo REST do Discord. O código `10007` com HTTP 404 confirma ausência. O timestamp de ingresso no servidor também permite identificar uma nova entrada posterior ao vínculo. Ausência de cargo isolada, dados divergentes e falhas de API preservam o vínculo para revisão. Operações pendentes são preservadas e as saídas confirmadas ficam registradas até que possam ser processadas. Siga os procedimentos de recuperação já existentes para liberar operações interrompidas.
-- Sem varredura periódica, casos incertos são verificados novamente na próxima inicialização ou quando o servidor volta a ficar disponível. Mantenha o relógio do host sincronizado para a comparação de datas. Retornos com o cargo já presente podem exigir análise manual. Uma tentativa de publicação com resultado incerto preserva o registro no SQLite, e os avisos automáticos seguem a política de tentativa única do canal de auditoria. Consulte `audit_logs` pelo prefixo de ação `team.reconcile.` se a entrega no Discord falhar.
+A criação aplica as mesmas substituições locais na categoria e nos canais. `@everyone` tem **Ver canal** negado, o cargo da equipe recebe as permissões de uso e o bot recebe acesso de gestão. Na homologação, confira também o acesso efetivo do proprietário e de contas com **Administrador**, que podem ignorar as substituições, e revise concessões manuais por cargo ou membro.
 
-### Validação manual com duas contas
+## Painel e canal de auditoria
 
-1. No servidor de testes, use uma conta **A** em `DISCORD_ADMIN_USER_IDS` e uma conta comum **B**. Habilite a intent, registre os comandos e verifique a privacidade do canal de auditoria. Compare o `/help` das duas contas.
-2. Com **A**, crie uma equipe aberta. Entre com **B** e, com o bot ligado, saia do servidor com **B**. Confira a vaga liberada, os recursos preservados e os eventos de saída, vínculo e cooldown na auditoria. Convide **B** de volta ao servidor e verifique a ausência do cargo e o bloqueio de entrada voluntária durante 24 horas. Convide **B** para a equipe e aceite pelo fluxo normal.
-3. Pare o bot. Saia do servidor com **B** e reinicie com `npm start`. Confira a reconciliação da vaga e do cooldown e reinicie de novo para verificar que os mesmos avisos não se repetem. Reconvide **B** ao servidor e à equipe.
-4. Transfira a liderança de **A** para **B**. Com **B**, abra uma confirmação de transferência para **A** e deixe-a pendente. Saia do servidor com **B**. Com **A**, confira o aviso em **Minha equipe**, no canal geral e na auditoria. Confira que os recursos continuam acessíveis e a equipe saiu da busca. Reconecte **B** e confirme que a revisão persiste e que as ações de liderança de **B** estão bloqueadas.
-5. Com **A**, teste `/admin equipe remover` com identificação duplicada e depois só com `membro-id`. Mantendo **B** como líder em revisão, saia novamente do servidor com **B**. Informe **A** como sucessora e confirme em privado. Verifique sucessão, ocupação, cooldown e auditoria. Faça um novo teste com uma equipe descartável em que **B** seja o único integrante. Após a saída de **B**, confira a preservação dos recursos e use o comando administrativo de exclusão com confirmação.
+1. Crie um canal de texto para a Central, com acesso para os membros e com **Ver canal** e **Enviar mensagens** para o bot. Preencha `DISCORD_TEAM_PANEL_CHANNEL_ID`. Após registrar os comandos e iniciar o bot, uma conta em `DISCORD_ADMIN_USER_IDS` publica com `/admin painel publicar`.
+2. Crie um canal de texto privado para a auditoria. Negue explicitamente **Ver canal** a `@everyone` e conceda visualização diretamente ao bot e aos membros da lista administrativa. Concessões de visualização por cargo ou a membros fora da lista bloqueiam a publicação. Conceda **Enviar mensagens** ao bot, configure `DISCORD_LOG_CHANNEL_ID` e reinicie.
+3. Confirme a privacidade com uma conta comum. Execute `/help` e compare a resposta privada com o registro no canal de logs. Expulsão e renomeação concluídas, revisão de liderança e falhas de reconciliação podem notificar até 100 IDs autorizados por mensagem. Se o canal não for configurado, ficar indisponível ou falhar nas validações, consulte o histórico local. [Falhas de publicação](recuperacao.md#falhas-na-publicação-da-auditoria)
+
+## Linux e systemd
+
+Prepare o checkout da revisão aprovada em `/srv/gadget-bot` ou ajuste os caminhos da unidade. Instale Node.js 24 e npm 11 conforme [package.json](../package.json), com o Node em um caminho acessível ao serviço fora de diretórios pessoais (`ProtectHome=true`). Use a conta de serviço `gadget-bot`, sem privilégios administrativos. Sincronize o relógio.
+
+Instale as dependências na raiz com `npm ci`. Deixe código e dependências legíveis para a conta do serviço. Crie `data/` em volume persistente com modo `0700`, pertencente a essa conta. Proteja o `.env` com modo `0600` e acesso restrito à conta de execução. Verifique também o dono e as permissões de bancos e arquivos auxiliares preexistentes. Use a [unidade de exemplo](../deploy/gadget-bot.service) com o mesmo usuário, runtime, diretório e volume definidos no host. [Serviços no systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
+
+### Primeira instalação em produção
+
+**Deploy oficial pendente.** Este roteiro destina-se ao responsável autorizado após homologação e aprovação.
+
+1. Complete a [homologação no servidor de testes](#homologação-manual) e revise o [checklist de liberação](#checklist-para-liberar-o-servidor-oficial).
+2. Prepare aplicação, intents, instalação, cargo, canais e lista administrativa do ambiente oficial. Confirme o ID da aplicação e do servidor antes de registrar comandos ou publicar painel.
+3. Prepare o Linux, instale a revisão aprovada e as dependências, configure o [`.env`](../README.md#configuração) e rode `npm test` no checkout. Use banco novo para a primeira instalação. Se estiver movendo uma instância oficial existente, use somente um backup do mesmo ambiente.
+4. Na raiz do checkout oficial, com o destino confirmado, registre os comandos com `npm run deploy:commands`. Instale a unidade aprovada em `/etc/systemd/system/gadget-bot.service`, execute `systemctl daemon-reload` e então `systemctl enable --now gadget-bot.service`. Mantenha uma única instância usando o banco.
+5. Antes de anunciar a liberação, confirme a inicialização do SQLite, a conexão ao Discord e a privacidade da auditoria. Publique o painel pela conta autorizada e verifique `/help`, as permissões e a integridade do banco.
+
+### Inicialização, desligamento e logs
+
+No checkout de testes, use `npm start` e aguarde **Bot GADGET conectado ao Discord.**. Use **Ctrl+C** para desligar e aguarde **Banco SQLite encerrado.**. No host com systemd, use `systemctl start gadget-bot.service`, `systemctl stop gadget-bot.service` ou `systemctl restart gadget-bot.service`. Aguarde a parada antes de acessar o banco para manutenção.
+
+Acompanhe o estado com `systemctl status gadget-bot.service` e as mensagens com `journalctl -u gadget-bot.service -f`. A unidade reinicia em caso de falha e limita as tentativas. A parada envia `SIGTERM` e tem prazo de 90 segundos. Após um encerramento forçado, revise as reservas. Monitore o crescimento do SQLite, falhas do Gateway ou de privacidade, tempo das reservas e disponibilidade de espaço para dados e backups. [Diagnóstico de falhas](recuperacao.md#diagnóstico-e-precauções)
+
+## SQLite e migrações
+
+A inicialização abre ou cria `data/gadget.sqlite`, habilita chaves estrangeiras e aplica as migrações em ordem, em uma transação, antes de conectar ao Discord. `schema_migrations` guarda o histórico e os checksums. Uma falha reverte o lote e um histórico incompatível interrompe a inicialização. Evolua o banco por novas migrações numeradas.
+
+A migração `011_transactional_audit.sql` guarda intenções junto das reservas e correlaciona resultados por `operation_id`. A [migração 012](../src/database/migrations/012_member_reconciliation.sql) acrescenta revisão de liderança, saídas pendentes e deduplicação de eventos automáticos. Resultados auditáveis são gravados antes da publicação. As chamadas ao Discord ficam fora das transações. IDs são armazenados como texto e datas como ISO 8601 UTC. O diretório de dados, seus arquivos auxiliares e os backups ficam fora do Git.
 
 ## Backup e restauração
 
@@ -69,39 +93,38 @@ node --input-type=module -e '
 4. Para restaurar, mantenha o processo parado. Confirme o ambiente, a revisão compatível e a integridade do backup. Arquive o diretório `data/` atual inteiro em um caminho privado distinto, incluindo quaisquer arquivos auxiliares. Crie um diretório `data/` vazio com modo `0700` e, **após confirmar o destino vazio**, copie o backup para `data/gadget.sqlite` com modo `0600`. Configure o dono como o usuário do bot. Rode a mesma verificação no banco restaurado e revise as reservas antes de iniciar. Preservar o diretório anterior evita misturar a cópia restaurada com o WAL antigo.
 5. Para migrar de computador, mantenha a instância antiga parada após o backup. No destino, recupere a revisão registrada, instale as dependências e transfira o backup e a configuração do mesmo ambiente por meio seguro. Restaure e verifique o banco antes de iniciar uma única instância no destino.
 
-### Operações pendentes
+Um backup preserva vínculos, auditoria e operações pendentes. Antes de liberar reservas após restaurar, compare os IDs e o estado real no Discord. Consulte os [procedimentos de recuperação](recuperacao.md).
 
-Um backup preserva o estado local. Alterações no Discord feitas após a cópia podem divergir do banco restaurado. Com o bot parado, confira os IDs e o estado real no Discord antes de liberar reservas. Use os procedimentos específicos abaixo, inclusive para estados `running`, `applying` ou `needs_review`.
-
-- [Publicação do painel](../README.md#painel-de-equipes) e [criação de equipes](../README.md#migração-e-recuperação).
-- [Participação](../README.md#migração-005-e-recuperação) e [intervenções administrativas](../README.md#recuperar-intervenção-administrativa).
-- [Renomeação](../README.md#renomeação-auditoria-e-recuperação) e [exclusão](../README.md#recuperar-uma-exclusão-interrompida).
-
-## Hospedagem Linux com systemd
-
-O [exemplo de unidade](../deploy/gadget-bot.service) usa `/srv/gadget-bot`, o usuário de serviço `gadget-bot` e o Node.js 24 em `/usr/bin/node`. Ao preparar o host, ajuste os caminhos ao runtime e ao checkout reais. Coloque o runtime em um caminho acessível pelo serviço fora de diretórios pessoais, pois a unidade usa `ProtectHome=true`.
-
-- Use um usuário de serviço sem privilégios administrativos. Mantenha o código e as dependências legíveis pelo serviço. Crie `/srv/gadget-bot/data` em volume persistente com modo `0700` e dono `gadget-bot`. Proteja o `.env` com modo `0600` e acesso apenas ao usuário de execução.
-- Após a aprovação para deploy, o responsável pelo host pode instalar a unidade em `/etc/systemd/system/gadget-bot.service`, executar `systemctl daemon-reload` e habilitar e iniciar com `systemctl enable --now gadget-bot.service`. Use um único processo. A unidade chama o mesmo entry point de `npm start` diretamente para que o Node.js receba `SIGTERM`.
-- Acompanhe `systemctl status gadget-bot.service` e `journalctl -u gadget-bot.service -f`. A unidade reinicia após falhas, com limite de tentativas. Em manutenção, use `systemctl stop gadget-bot.service` e confirme o encerramento no journal antes de tocar no banco. Se o prazo de parada de 90 segundos for excedido, investigue as reservas antes de retomar. [Serviços no systemd](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
-
-## Atualizações
+## Atualização e rollback
 
 1. Valide a revisão candidata no checkout de testes com `npm ci`, `npm test` e o roteiro manual aplicável. Leia as migrações novas e identifique mudanças nos comandos.
 2. Pare a instância a atualizar, registre a revisão atual e gere um backup íntegro. Confira as reservas pendentes antes de seguir.
-3. Atualize o checkout para a revisão aprovada e instale com `npm ci`. Execute `npm test` sem carregar as credenciais da instância. O próximo `npm start` aplica automaticamente as migrações antes da conexão ao Discord. Em homologação, teste a atualização sobre uma cópia do banco do ambiente.
+3. Atualize o checkout para a revisão aprovada e instale com `npm ci`. Execute `npm test` sem carregar as credenciais da instância. A próxima inicialização aplica automaticamente as migrações antes da conexão ao Discord. Em homologação, teste a atualização sobre uma cópia do banco do ambiente.
 4. Registre os comandos do ambiente apenas quando necessário. Confirme o ID do servidor antes de executar `npm run deploy:commands`. Inicie ou reinicie uma única instância. Verifique a inicialização do SQLite, a conexão, o painel e a auditoria.
 5. Em caso de falha, pare a instância. Consulte os logs, a versão de Node.js, as permissões de arquivos, `schema_migrations` e as reservas. Voltar à revisão anterior não desfaz migrações. Se for preciso voltar ao backup anterior à atualização, preserve o banco atual para revisão e reconcilie no Discord as ações posteriores ao backup antes de retomar.
 
+## Homologação manual
+
+**A validação manual da Sprint 13 está pendente.** Execute o roteiro no servidor de testes com **A** em `DISCORD_ADMIN_USER_IDS` e **B** fora da lista. Comece com duas contas sem equipe e use equipes descartáveis. Abra confirmações de exclusão em um canal que será preservado.
+
+1. Registre os comandos e inicie o bot. Compare `/help` das duas contas. Confirme que **B** recebe recusa em comandos administrativos. Com **A**, publique a Central, republique e reinicie o bot. Confira a mesma mensagem, os três botões e a auditoria. Verifique que **B** não lê o canal de logs.
+2. Com **A**, crie uma equipe aberta. Confira confirmação, cargo sem permissões globais, categoria, quatro canais sincronizados e links privados. Com **B**, confirme a ausência de acesso antes de ingressar. Teste nome duplicado variando caixa e espaços com **B** e segunda criação com **A**. Com dados de teste de mais de cinco equipes, confira paginação, equipes abertas, fechadas e lotadas, além da ausência de canais privados na busca. Verifique que os vínculos persistem após reiniciar.
+3. Entre com **B** pela busca, cancele uma saída e confirme outra. Confira cargo, ocupação e cooldown em Brasília antes e depois de reiniciar. Verifique o bloqueio da entrada voluntária e da saída direta do líder.
+4. Com **A**, edite descrição, funções e recrutamento. Renomeie a equipe, confira IDs e acesso, e tente um nome já usado. Confira que apenas a renomeação notifica administradores. Com recrutamento fechado, envie um convite a **B**, confira a DM e recuse. Desative as DMs de **B**, envie novamente e aceite em **Minha equipe** durante o cooldown. Confira ocupação, vínculos e auditoria.
+5. Tente excluir como líder com dois integrantes e confira o bloqueio. Abra uma confirmação de expulsão com **A**, transfira para **B** e teste a confirmação antiga e o novo `/help`. Com **B**, cancele e depois confirme a expulsão de **A**. Verifique o cooldown e a notificação no canal privado. Como líder único, cancele uma exclusão e confirme outra. Confira a remoção de recursos e a reutilização do nome.
+6. Crie uma equipe fechada com **B**. Com **A**, cancele e depois confirme a própria adição administrativa. Remova a própria associação e adicione novamente durante o cooldown. Tente remover **B** sem sucessor e depois indique **A**. Confira sucessão, cargo e cooldown. Teste o reset do cooldown ativo de **B**. Confira que a remoção do líder único orienta a usar a exclusão administrativa. Teste a exclusão administrativa também com os dois integrantes e confira a preservação de cooldowns.
+7. Valide a proteção da exclusão com uma equipe descartável. Se a conta tiver permissão, adicione um canal descartável externo à categoria. Confira que a operação para sem remover os recursos. Mova o canal externo para fora e retome com nova confirmação. Verifique o canal preservado e a auditoria. Use o [guia de recuperação](recuperacao.md) para ensaiar respostas incertas em condições controladas e confira a trilha local com publicação indisponível.
+8. **Reconciliação da Sprint 13.** Com **A** como líder e **B** como integrante comum, saia do servidor com **B**. Confira vaga liberada, recursos preservados e auditoria de saída, vínculo e cooldown. Volte com **B** e verifique que vínculo e cargo não voltam automaticamente. Reintegre por convite. Repita a saída com o bot desligado e confira a reconciliação ao iniciar. Reinicie novamente e verifique que os avisos não se repetem.
+9. **Liderança ausente.** Reintegre **B**, transfira a liderança para essa conta e abra uma confirmação de transferência com **B**. Saia com **B** e confira, com **A**, os avisos em **Minha equipe**, no canal geral e na auditoria. Verifique a ausência na busca, o bloqueio de ingresso e os recursos preservados. Volte com **B** para testar a revisão e as ações antigas. Com **A**, confira a recusa de identificação duplicada. Após nova saída de **B**, use apenas `membro-id`, indique **A** em `novo-lider` e confirme em privado. Verifique sucessão, ocupação, cooldown e auditoria. Repita com **B** como líder único de uma equipe descartável e confirme que os recursos ficam disponíveis até a confirmação de `/admin equipe excluir`.
+
 ## Checklist para liberar o servidor oficial
 
-- [ ] Credenciais fora do Git, `.env` restrito e aplicação Discord privada com **Public Bot** desativado.
-- [ ] Aplicação e servidor oficiais conferidos, painel e canal de auditoria exclusivos e banco separado do ambiente de testes.
-- [ ] IDs administrativos conferidos e acesso ao bot validado com uma conta autorizada e uma conta comum.
-- [ ] Cargo do bot acima dos cargos de equipe e permissões mínimas conforme [criação de equipes](../README.md#permissões-do-bot-e-validação-no-servidor-de-testes). Sem **Administrator** para o bot.
-- [ ] Canal de auditoria privado, com negação explícita de **Ver canal** a `@everyone` e concessões individuais aos IDs autorizados e ao bot. Conferir quem recebe acesso por propriedade, **Administrator** ou concessões manuais.
-- [ ] Canal da Central conferido. Categoria e canais das equipes sincronizados. Conferir atribuições manuais de cargos e os cargos profissionais selecionáveis.
-- [ ] SQLite íntegro, sem operações pendentes de reconciliação, e backup verificado fora do host.
-- [ ] Comandos registrados exclusivamente no servidor pretendido. Validar `/help`, painel e auditoria com um membro comum e confirmar que ele não consegue usar funções administrativas nem abrir canais privados de equipes alheias.
+- [ ] Homologação manual concluída no servidor de testes, incluindo a Sprint 13.
+- [ ] Aprovação do deploy oficial registrada e ambientes conferidos.
+- [ ] Aplicação privada, intents conferidas, credenciais fora do Git e permissões restritas no host.
+- [ ] Cargo do bot acima dos cargos de equipe, com permissões mínimas e sem **Administrador**.
+- [ ] Painel e auditoria nos canais corretos. Acesso efetivo conferido com contas autorizada e comum, incluindo overwrites, proprietário e administradores do Discord.
+- [ ] Migrações verificadas, SQLite íntegro e reservas revisadas. Backup testado e guardado fora do host.
+- [ ] Comandos registrados exclusivamente no servidor pretendido após aprovação. Confira `/help`, painel e auditoria.
 
-A Sprint 12.2 fica com a validação da configuração real, a escolha e preparação do host, a homologação do serviço e a aprovação para liberar a instância oficial. Consulte as [ressalvas da auditoria](../security_best_practices_report.md).
+Consulte as [ressalvas históricas de segurança](security_best_practices_report.md) ao revisar a configuração.

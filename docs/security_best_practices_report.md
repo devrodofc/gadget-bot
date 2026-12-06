@@ -1,5 +1,7 @@
 # Auditoria de segurança e estabilidade — Sprint 11
 
+Registro histórico das Sprints 11 e 11.1. As referências de código e as ressalvas retratam as revisões auditadas. Para a configuração e o estado atual da homologação, consulte o [guia de operação](operacao.md).
+
 ## Atualização da Sprint 11.1
 
 **APROVADO COM RESSALVAS DE CONFIGURAÇÃO.** O código cobre a atomicidade local e as concessões observáveis de visualização. A liberação para o servidor oficial continua condicionada ao acesso efetivo de proprietários, administradores e demais contas, à hierarquia do bot e à revisão das reservas. A verificação usou SQLite temporário e mocks do Discord.
@@ -8,7 +10,7 @@
 
 | Achado | Correção da Sprint 11.1 | Evidência |
 | --- | --- | --- |
-| S11-07 · Auditoria entre commits | A [migração 011](src/database/migrations/011_transactional_audit.sql) preserva o histórico, grava intenções em `audit_operation_intents` e correlaciona resultados por `operation_id`. O resultado auditável fica na transação da alteração local ou da finalização da reserva. | `tests/transactional-audit.test.js:54` injeta falha no reset e na emissão de convite. A partir da linha 87, reabre uma reserva após falha de finalização e verifica a reconciliação sem repetir a alteração remota. |
+| S11-07 · Auditoria entre commits | A [migração 011](../src/database/migrations/011_transactional_audit.sql) preserva o histórico, grava intenções em `audit_operation_intents` e correlaciona resultados por `operation_id`. O resultado auditável fica na transação da alteração local ou da finalização da reserva. | `tests/transactional-audit.test.js:54` injeta falha no reset e na emissão de convite. A partir da linha 87, reabre uma reserva após falha de finalização e verifica a reconciliação sem repetir a alteração remota. |
 | S11-07 · Publicação | A publicação reivindica no SQLite um registro já gravado antes de enviá-lo. Uma falha deixa o histórico intacto. Uma reivindicação consumida impede nova tentativa automática para o mesmo registro. O envio fica fora da transação. | `src/services/audit.js:218`, `tests/transactional-audit.test.js:169`. Os testes de painel e exclusão simulam o Discord concluir o trabalho sem o SQLite concluir a finalização. |
 | S11-06 · Concessões visíveis | O canal de auditoria exige negação explícita para `@everyone` e autoriza concessões individuais de visualização ao bot e à lista administrativa. Concessões por cargo, concessões individuais fora da lista e `Administrator` em `@everyone` mantêm os logs locais e geram diagnóstico no terminal. Ingressos conferem categoria, vínculo, sincronização e concessões nos canais registrados antes de atribuir o cargo. | `src/services/channel-privacy.js:3`, `src/modules/teams/channel-privacy.js:7`, `tests/transactional-audit.test.js:191` e `:217`. Os avisos às contas autorizadas continuam cobertos. |
 
@@ -19,7 +21,7 @@ A gravação local cobre alterações de equipes, recrutamento, participação, 
 - SQLite e Discord são independentes. Se o processo cair depois de uma chamada remota, a intenção e os dados da reserva permitem revisar o que ocorreu. Uma intenção sem resultado não comprova falha nem sucesso. Em operações parciais, confira os recursos pelos IDs antes de reconciliar.
 - O estado de publicação indica elegibilidade ou reivindicação da tentativa, sem confirmar a entrega no Discord. Uma queda antes ou durante o envio pode deixar um registro disponível apenas no SQLite. Não há reenvio automático de publicação ou de DM após reiniciar.
 - Os overwrites não limitam o proprietário nem outros usuários com `Administrator`. O bot não enumera todos os membros para provar quem possui essas permissões. Cargos de equipes atribuídos manualmente e alterações administrativas entre a verificação e o uso também exigem inspeção real. [Permissões e overwrites do Discord](https://docs.discord.com/developers/topics/permissions#permission-overwrites)
-- A liberação do painel, renomeações, exclusões e alterações de participação pendentes continua condicionada às verificações manuais de recuperação descritas no README. Não foram adicionadas intents privilegiadas ou rotinas de alteração de permissões.
+- A liberação do painel, renomeações, exclusões e alterações de participação pendentes continua condicionada às verificações manuais de recuperação descritas no README à época (hoje no [guia de recuperação](recuperacao.md)). Não foram adicionadas intents privilegiadas ou rotinas de alteração de permissões.
 
 ### Arquivos e evidências
 

@@ -10,3 +10,12 @@
 - Evolua o banco com novas migrações sem editar as já aplicadas. Na auditoria, grave antes de publicar e inclua somente campos validados de uma lista permitida, sem mensagens privadas, credenciais ou objetos completos de interações.
 - Teste todas as novas funcionalidades.
 - Aguarde revisão e aprovação antes de fazer commit ou push.
+
+## Manutenção da documentação
+
+- Mantenha instalação, configuração e utilização inicial no [README.md](README.md).
+- Registre regras de negócio e permissões funcionais em [docs/equipes.md](docs/equipes.md).
+- Descreva infraestrutura, hospedagem e manutenção em [docs/operacao.md](docs/operacao.md).
+- Documente diagnóstico, inconsistências e recuperação em [docs/recuperacao.md](docs/recuperacao.md).
+- Preserve as evidências, os resultados e as ressalvas das auditorias realizadas em [docs/security_best_practices_report.md](docs/security_best_practices_report.md).
+- Ao implementar uma funcionalidade, atualize somente os documentos afetados e confira as regras no código e os links alterados.
