@@ -134,6 +134,10 @@ test('só repõe uma mensagem se o Discord confirmar que ela foi excluída', asy
     assert.equal(service.isActive(buttonInteraction(t)), true);
   }
 
+  assert.equal(db.prepare('SELECT message_id FROM team_panel_publications').get().message_id, messageId);
+  await assert.rejects(service.publish(guildId), /aguardando confirmação/);
+  // A revisão manual confirmou a mensagem antes de liberar a reserva.
+  db.prepare('DELETE FROM team_panel_publications WHERE guild_id = ? AND message_id = ?').run(guildId, messageId);
   rest.patch.mock.mockImplementation(async () => { throw discordError(404, 10008); });
   post.mock.mockImplementation(async () => ({ id: replacementId, channel_id: channelId, author: { id: botId } }));
   assert.deepEqual(await service.publish(guildId), { messageId: replacementId, outcome: 'published' });
@@ -204,7 +208,7 @@ test('os três botões roteiam as ações e auditam apenas o acionamento', async
   await service.publish(guildId);
   t.mock.method(console, 'info', () => {});
   const post = t.mock.fn();
-  const rest = { get: async () => ({ id: logChannelId, guild_id: guildId, type: ChannelType.GuildText }), post };
+  const rest = { get: async () => ({ id: logChannelId, guild_id: guildId, type: ChannelType.GuildText, permission_overwrites: [{ id: guildId, type: 0, deny: '1024', allow: '0' }] }), post };
   const record = createAuditService(db, { commands, rest, guildId, logChannelId });
   const teamCreation = { openForm: t.mock.fn() };
   const teamQueries = createTeamQueries(db, { guildId });

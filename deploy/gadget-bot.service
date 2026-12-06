@@ -1,0 +1,26 @@
+[Unit]
+Description=GADGET Discord Bot
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=gadget-bot
+Group=gadget-bot
+WorkingDirectory=/srv/gadget-bot
+ExecStart=/usr/bin/node --env-file=/srv/gadget-bot/.env /srv/gadget-bot/src/index.js
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=90s
+KillSignal=SIGTERM
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/srv/gadget-bot/data
+
+[Install]
+WantedBy=multi-user.target

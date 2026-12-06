@@ -10,13 +10,14 @@ import { openDatabase } from '../src/database/connection.js';
 import { createDeletionHandler } from '../src/interactions/team-deletion.js';
 import { handleInteraction } from '../src/interactions/handle-interaction.js';
 import { overwrites } from '../src/modules/teams/creation.js';
-import { teamChannels } from '../src/modules/teams/creation-rules.js';
+import { teamCategoryName, teamChannels } from '../src/modules/teams/creation-rules.js';
 import { createTeamDeletion } from '../src/modules/teams/deletion.js';
 import { createTeamInvites } from '../src/modules/teams/invites.js';
 import { createTeamManagement } from '../src/modules/teams/management.js';
 import { createTeamParticipation } from '../src/modules/teams/participation.js';
 import { createTeamQueries } from '../src/modules/teams/queries.js';
 import { createAuditService } from '../src/services/audit.js';
+import { mutationAudit } from '../src/services/mutation-audit.js';
 import { myTeamMessage } from '../src/templates/team-queries.js';
 
 const id = (n) => String(123456789012345600n + BigInt(n));
@@ -378,7 +379,7 @@ test('autocomplete, comandos e /help respeitam autorização e a auditoria prese
   const { deletion, writer } = setup(t, db, { others: [member] });
   for (const level of ['info', 'warn', 'error']) t.mock.method(console, level, () => {});
   const auditRest = {
-    get: async () => ({ id: origin, guild_id: guild, type: ChannelType.GuildText }),
+    get: async () => ({ id: origin, guild_id: guild, type: ChannelType.GuildText, permission_overwrites: [{ id: guild, type: 0, deny: '1024', allow: '0' }] }),
     post: t.mock.fn(),
   };
   const recordAudit = createAuditService(db, { guildId: guild, rest: auditRest, logChannelId: origin, commands });
@@ -490,4 +491,57 @@ test('auditoria grava falha parcial e retomada com seus motivos e progresso', as
   const completed = db.prepare("SELECT metadata FROM audit_logs WHERE action = 'team.delete' AND result = 'success'").get();
   assert.equal(JSON.parse(completed.metadata).recovery, true);
   assert.equal(count(db, 'team_deletions'), 0);
+});
+
+test('renomear preserva os recursos e a exclusão posterior ainda usa os IDs originais', async (t) => {
+  using db = openDatabase(':memory:');
+  const { deletion, writer, existing, roles } = setup(t, db);
+  existing.get(categoryId).name = teamCategoryName('Pixel Forge');
+  roles.find(({ id }) => id === roleId).name = 'Pixel Forge';
+  writer.patch = async (route, { body }) => {
+    assert.equal(db.isTransaction, false);
+    const resource = route === roleRoute ? roles.find(({ id }) => id === roleId) : existing.get(categoryId);
+    Object.assign(resource, body);
+    return resource;
+  };
+  const management = createTeamManagement(db, { guildId: guild, rest: writer, writer, botUserId: () => bot });
+  const { team } = await management.editSnapshot(guild, leader);
+  const renamed = await management.edit(guild, leader, team,
+    { name: 'Dream Studio', description: null, recruitment: 'open', roleIds: [] },
+    { interactionId: id(100), channelId: origin });
+  assert.equal(renamed.newName, 'Dream Studio');
+  assert.equal(existing.get(categoryId).name, teamCategoryName('Dream Studio'));
+  assert.equal((await execute(deletion)).result, 'success');
+  assert.deepEqual(routes(writer), deletionRoutes);
+  assert.deepEqual([...existing.keys()], [externalId]);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('falha ao auditar a exclusão conserva os vínculos até reconciliar os recursos removidos', async (t) => {
+  using db = openDatabase(':memory:');
+  const { deletion, writer } = setup(t, db);
+  for (const level of ['info', 'warn', 'error']) t.mock.method(console, level, () => {});
+  const recordAudit = createAuditService(db, { guildId: guild, commands });
+  const journal = (interactionId, actorUserId) => {
+    const source = { guildId: guild, origin: 'button', interactionId, actorUserId, channelId: origin };
+    return mutationAudit(recordAudit, source, 'team.delete', (result) => ({
+      ...source, action: 'team.delete', result: result.result, teamId: result.team.id,
+      metadata: { name: result.team.name, affected: result.occupied, reason: result.reason, recovery: result.recovery },
+    }));
+  };
+  db.exec(`CREATE TRIGGER test_delete_audit BEFORE INSERT ON audit_logs
+    WHEN NEW.action = 'team.delete' AND NEW.result = 'success'
+    BEGIN SELECT RAISE(ABORT, 'Falha simulada'); END`);
+  const failed = await deletion.execute(leaderRequest, deletion.preview(leaderRequest), journal(id(90), leader));
+  assert.equal(failed.result, 'failure');
+  assert.equal(count(db, 'team_members'), 1);
+  assert.equal(db.prepare('SELECT state FROM team_deletions').get().state, 'needs_review');
+  assert.equal(db.prepare('SELECT count(*) AS n FROM team_deletion_resources WHERE removed_at IS NOT NULL').get().n, 6);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM audit_logs WHERE result = 'success'").get().n, 0);
+  db.exec('DROP TRIGGER test_delete_audit');
+  const recovered = await deletion.execute(adminRequest, deletion.preview(adminRequest), journal(id(91), admin));
+  assert.equal(recovered.result, 'success');
+  assert.equal(count(db, 'team_members'), 0);
+  assert.deepEqual(routes(writer), deletionRoutes);
+  assert.equal(db.prepare("SELECT operation_id FROM audit_logs WHERE result = 'success'").get().operation_id, teamId);
 });

@@ -1,4 +1,5 @@
 import { ChannelType, DiscordAPIError, OverwriteType, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes, Routes } from 'discord.js';
+import { immediateTransaction } from '../../database/transaction.js';
 import { isSnowflake } from '../../config/env.js';
 import { teamCreationForm } from '../../templates/team-creation.js';
 import { eligibleRecruitmentRoles, teamCategoryName, teamChannels, validateDraft } from './creation-rules.js';
@@ -41,7 +42,7 @@ function rejectedByDiscord(error) {
   return error instanceof DiscordAPIError && [400, 401, 403, 404].includes(error.status);
 }
 
-export function createTeamCreationService(database, { rest, writer, guildId, botUserId, recruitmentRoleIds = [] }) {
+export function createTeamCreationService(database, { rest, writer, guildId, botUserId, recruitmentRoleIds = [], gatewayChannels }) {
   const store = teamCreationStore(database);
   const roleRoute = Routes.guildRoles(guildId);
   const channelRoute = Routes.guildChannels(guildId);
@@ -90,8 +91,12 @@ export function createTeamCreationService(database, { rest, writer, guildId, bot
     if (resources.categoryId && !failed && !resources.unknownChild) {
       try {
         const channels = await rest.get(channelRoute, { signal: AbortSignal.timeout(8_000) });
-        // Discord desanexa os filhos ao excluir uma categoria. Preserve canais adicionados por terceiros.
-        if (channels.some(({ parent_id }) => parent_id === resources.categoryId)) failed = true;
+        // O REST omite filhos ofuscados. Valide também a topologia do Gateway para evitar desanexá-los.
+        const gateway = gatewayChannels?.();
+        const removedChannels = new Set(resources.channels.map(({ id }) => id));
+        if (!Array.isArray(gateway) || gateway.some(({ id, parentId }) =>
+          parentId === resources.categoryId && !removedChannels.has(id)) ||
+          channels.some(({ parent_id }) => parent_id === resources.categoryId)) failed = true;
         else await remove(Routes.channel(resources.categoryId), RESTJSONErrorCodes.UnknownChannel);
       } catch {
         failed = true;
@@ -101,7 +106,7 @@ export function createTeamCreationService(database, { rest, writer, guildId, bot
     return failed;
   }
 
-  async function provision({ id, capacity }, leaderId, botId, draft, snapshot) {
+  async function provision({ id, capacity }, leaderId, botId, draft, snapshot, audit) {
     const reason = `GADGET equipe ${id}`;
     const resources = { channels: [] };
     const knownRoles = new Set(snapshot.roles.map((role) => role.id));
@@ -174,22 +179,30 @@ export function createTeamCreationService(database, { rest, writer, guildId, bot
       await mutate('put', Routes.guildMemberRole(guildId, leaderId, resources.roleId));
       uncertain = false;
       mark('finalize');
-      store.state(id, 'active');
-      return { result: 'success', team: { id, leaderId, capacity, ...draft, channels: resources.channels } };
+      const result = { result: 'success', team: { id, leaderId, capacity, ...draft, channels: resources.channels } };
+      return immediateTransaction(database, () => {
+        store.state(id, 'active');
+        audit?.persist(result, id);
+        return result;
+      });
     } catch {
       resources.unknownChild = uncertain && teamChannels.some(({ purpose }) => purpose === stage);
       let cleanupFailed = await cleanup(resources, reason);
-      try {
-        if (uncertain || cleanupFailed) store.state(id, 'needs_review');
-        else store.release(id);
-      } catch {
-        // A reserva já persistida permanece bloqueando novas tentativas.
-        cleanupFailed = true;
-      }
-      return {
+      const failure = () => ({
         result: 'failure', teamId: id, stage, uncertain, cleanupFailed,
         reason: cleanupFailed ? 'recovery_failed' : uncertain ? 'creation_incomplete' : 'execution_failed',
-      };
+      });
+      try {
+        immediateTransaction(database, () => {
+          if (uncertain || cleanupFailed) store.state(id, 'needs_review');
+          else store.release(id);
+          audit?.persist(failure(), id);
+        });
+      } catch {
+        // Se o banco não aceitar o resultado, a reserva e a intenção continuam disponíveis.
+        cleanupFailed = true;
+      }
+      return failure();
     }
   }
 
@@ -199,7 +212,7 @@ export function createTeamCreationService(database, { rest, writer, guildId, bot
       await interaction.showModal(teamCreationForm(eligibleRecruitmentRoles(roles, recruitmentRoleIds, guildId)));
     },
 
-    async create(serverId, leaderId, input) {
+    async create(serverId, leaderId, input, audit) {
       if (serverId !== guildId || !isSnowflake(leaderId)) return { result: 'denied', reason: 'invalid_member' };
       const { draft, reason } = validateDraft(input);
       if (reason) return { result: 'denied', reason };
@@ -211,9 +224,9 @@ export function createTeamCreationService(database, { rest, writer, guildId, bot
       const snapshot = await preflight(leaderId, botId, draft);
       if (snapshot.reason) return { result: snapshot.result ?? 'denied', reason: snapshot.reason };
 
-      const reservation = store.reserve(guildId, leaderId, draft);
+      const reservation = store.reserve(guildId, leaderId, draft, audit);
       if (reservation.reason) return { result: 'denied', reason: reservation.reason };
-      return provision(reservation, leaderId, botId, draft, snapshot);
+      return provision(reservation, leaderId, botId, draft, snapshot, audit);
     },
   };
 }

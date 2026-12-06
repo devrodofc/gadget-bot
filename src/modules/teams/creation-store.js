@@ -34,7 +34,7 @@ export function teamCreationStore(database) {
 
   return {
     conflict,
-    reserve(guildId, leaderId, draft) {
+    reserve(guildId, leaderId, draft, audit) {
       database.exec('BEGIN IMMEDIATE');
       try {
         const reason = conflict(guildId, leaderId, draft.normalizedName);
@@ -48,6 +48,7 @@ export function teamCreationStore(database) {
         const { capacity } = insert.get(id, guildId, draft.name, draft.normalizedName, draft.description, leaderId, draft.recruitment, now, now);
         insertMember.run(id, guildId, leaderId, now);
         for (const roleId of draft.roleIds) insertRecruitment.run(id, roleId);
+        audit?.intent(id, id);
         database.exec('COMMIT');
         return { id, capacity };
       } catch (error) {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DiscordAPIError, Routes } from 'discord.js';
 import { isSnowflake } from '../../config/env.js';
 import { logger } from '../../services/logger.js';
+import { isUnprivilegedTeamRole } from './creation-rules.js';
 import { createTeamCooldowns } from './cooldowns.js';
 
 export const participationPrefix = 'teams:member:';
@@ -18,12 +19,16 @@ export const participationMessages = {
   not_member: 'Você não participa mais desta equipe.',
   leader_cannot_leave: 'Líderes não podem sair diretamente. Transfira a liderança antes de sair ou exclua a equipe se estiver sozinho.',
   stale_confirmation: 'Esta confirmação expirou, foi usada ou cancelada. Abra Minha equipe para iniciar novamente.',
+  unsafe_team_role: 'O cargo da equipe precisa de revisão antes de permitir novas entradas.',
+  unsafe_team_channels: 'A privacidade dos canais precisa de revisão antes de permitir novas entradas.',
+  role_check_failed: 'Não foi possível verificar o cargo da equipe. Tente novamente.',
+  reserved_team_seat: 'Aguarde a conclusão da entrada que já reservou a última vaga da equipe.',
   role_change_failed: 'O Discord recusou a alteração do cargo. Sua participação não foi alterada no SQLite.',
   participation_review: 'Não foi possível confirmar a operação. Fale com a administração para revisar sua participação.',
   execution_failed: 'Não foi possível concluir a operação de participação.',
 };
 
-export function createTeamParticipation(database, { writer, guildId, clock = Date.now }) {
+export function createTeamParticipation(database, { writer, guildId, checkTeamPrivacy, clock = Date.now }) {
   const cooldowns = createTeamCooldowns(database);
   const findTeam = database.prepare('SELECT * FROM teams WHERE guild_id = ? AND id = ?');
   const membership = database.prepare('SELECT team_id, joined_at FROM team_members WHERE guild_id = ? AND user_id = ?');
@@ -38,6 +43,8 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
   const findAdminOperation = database.prepare(`SELECT * FROM team_participation_operations WHERE guild_id = ? AND id = ? AND admin_motive IS NOT NULL`);
   const count = database.prepare('SELECT COUNT(*) AS total FROM team_members WHERE guild_id = ? AND team_id = ?');
   const reserved = database.prepare("SELECT COUNT(*) AS total FROM team_participation_operations WHERE guild_id = ? AND team_id = ? AND kind = 'join'");
+  const reservedOrdinary = database.prepare(`SELECT 1 FROM team_participation_operations
+    WHERE guild_id = ? AND team_id = ? AND kind = 'join' AND admin_motive IS NULL`);
   const reserve = database.prepare(`
     INSERT INTO team_participation_operations (id, guild_id, user_id, team_id, role_id, kind, state, started_at, invite_id, actor_id, removal_reason)
     VALUES (?, ?, ?, ?, ?, ?, 'applying', ?, ?, ?, ?)
@@ -87,8 +94,14 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
       return { team, joinedAt: member.joined_at };
     }
 
-    if (admin) return member
-      ? { reason: 'already_member', team, currentTeam: findTeam.get(guildId, member.team_id) } : { team };
+    if (admin) {
+      if (member) return { reason: 'already_member', team, currentTeam: findTeam.get(guildId, member.team_id) };
+      if (reservedOrdinary.get(guildId, teamId) &&
+          count.get(guildId, teamId).total + reserved.get(guildId, teamId).total >= team.capacity) {
+        return { reason: 'reserved_team_seat', team };
+      }
+      return { team };
+    }
     if (invite ? invite.leader_id !== team.leader_id : team.recruitment !== 'open') {
       return { reason: invite ? 'invite_invalid' : 'recruitment_closed' };
     }
@@ -99,17 +112,24 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
     return { team };
   }
 
-  function needsReview(id, confirmedAt = null) {
+  function recordFailure(id, team, reason, audit, keepReservation = false, confirmedAt = null) {
+    const failure = { result: 'failure', reason, operationId: id, teamId: team.id, team };
     try {
-      review.run(confirmedAt, id);
+      return transaction(() => {
+        if (keepReservation) review.run(confirmedAt, id);
+        else if (release.run(id).changes !== 1) throw new Error('Reserva indisponível.');
+        audit?.persist(failure, id);
+        return failure;
+      });
     } catch {
-      // A reserva original continua bloqueando a operação e pode ser reconciliada.
-      logger.error('Falha ao atualizar o estado de revisão da participação.');
+      // A intenção e a reserva original sobrevivem se não for possível gravar o resultado.
+      try { review.run(confirmedAt, id); }
+      catch { logger.error('Falha ao atualizar o estado de revisão da participação.'); }
+      return { ...failure, reason: 'participation_review' };
     }
-    return { result: 'failure', reason: 'participation_review', operationId: id };
   }
 
-  async function change(kind, serverId, userId, teamId, joinedAt, inviteId = null, leadership, admin) {
+  async function change(kind, serverId, userId, teamId, joinedAt, inviteId = null, leadership, admin, audit) {
     const operation = transaction(() => {
       let invite;
       const timestamp = new Date(clock()).toISOString();
@@ -125,7 +145,9 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
         teamId = invite.team_id;
         if (invite.expires_at <= timestamp) {
           updateInvite.run('EXPIRED', timestamp, inviteId);
-          return { reason: 'invite_expired', teamId };
+          const expired = { result: 'denied', reason: 'invite_expired', teamId };
+          audit?.persist(expired, inviteId);
+          return expired;
         }
       }
       const checked = check(kind, serverId, userId, teamId, joinedAt, invite, leadership, admin);
@@ -137,31 +159,43 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
       reserve.run(id, guildId, userId, teamId, checked.team.role_id, kind, timestamp, inviteId, admin?.actor ?? leadership?.actor ?? userId,
         kind === 'leave' ? (admin ? 'admin_removed' : leadership ? 'expelled' : 'voluntary_leave') : null);
       if (admin) adminDetails.run(admin.motive, admin.successor ?? null, admin.interactionId, admin.channelId, id);
+      audit?.intent(id, teamId);
       return { ...checked, id };
     });
     if (operation.reason) return { result: 'denied', ...operation };
 
     const { id, team } = operation;
+    if (kind === 'join') {
+      let reason;
+      try {
+        const role = await writer.get(Routes.guildRole(guildId, team.role_id), { signal: AbortSignal.timeout(5_000) });
+        if (!isUnprivilegedTeamRole(role, team.role_id, guildId)) reason = 'unsafe_team_role';
+        else {
+          const issue = await checkTeamPrivacy?.(team);
+          if (issue) {
+            logger.warn(`Privacidade dos canais da equipe não confirmada (${issue}).`);
+            reason = 'unsafe_team_channels';
+          }
+        }
+      } catch {
+        reason = 'role_check_failed';
+      }
+      if (reason) return recordFailure(id, team, reason, audit);
+    }
     const options = { reason: `GADGET participação ${id}`, signal: AbortSignal.timeout(8_000) };
     const route = Routes.guildMemberRole(guildId, userId, team.role_id);
     try {
       if (kind === 'join') await writer.put(route, options);
       else await writer.delete(route, options);
     } catch (error) {
-      if (error instanceof DiscordAPIError && [400, 401, 403, 404].includes(error.status)) {
-        try {
-          if (release.run(id).changes === 1) return { result: 'failure', reason: 'role_change_failed', operationId: id, teamId, team };
-        } catch {
-          logger.error('Falha ao liberar a reserva após recusa do Discord.');
-        }
-      }
-      return { ...needsReview(id), teamId, team };
+      const rejected = error instanceof DiscordAPIError && [400, 401, 403, 404].includes(error.status);
+      return recordFailure(id, team, rejected ? 'role_change_failed' : 'participation_review', audit, !rejected);
     }
 
-    return finalize({ operation, kind, teamId, userId, inviteId, leadership, admin });
+    return finalize({ operation, kind, teamId, userId, inviteId, leadership, admin, audit });
   }
 
-  function finalize({ operation, kind, teamId, userId, inviteId, leadership, admin }) {
+  function finalize({ operation, kind, teamId, userId, inviteId, leadership, admin, audit, recovering = false }) {
     const { id, team } = operation;
     const now = clock();
     const confirmedAt = new Date(now).toISOString();
@@ -195,37 +229,40 @@ export function createTeamParticipation(database, { writer, guildId, clock = Dat
         }
         touch.run(confirmedAt, guildId, teamId);
         if (release.run(id).changes !== 1) throw new Error('Reserva indisponível.');
-        return { result: 'success', team: current, occupied: count.get(guildId, teamId).total, cooldown, operationId: id, successor: admin?.successor };
+        const result = { result: 'success', team: current, occupied: count.get(guildId, teamId).total, cooldown, operationId: id, successor: admin?.successor };
+        audit?.persist(result, id);
+        return result;
       });
     } catch {
-      return { ...needsReview(id, confirmedAt), teamId, team };
+      if (recovering) return { result: 'failure', reason: 'participation_review', operationId: id, teamId, team };
+      return recordFailure(id, team, 'participation_review', audit, true, confirmedAt);
     }
   }
 
   return {
     previewAdmin: (kind, server, user, team, successor) =>
       check(kind, server, user, team, undefined, undefined, undefined, { successor }),
-    adminChange: (kind, server, user, team, joinedAt, admin) =>
-      change(kind, server, user, team, joinedAt, null, undefined, admin),
+    adminChange: (kind, server, user, team, joinedAt, admin, audit) =>
+      change(kind, server, user, team, joinedAt, null, undefined, admin, audit),
     pending: (user) => Boolean(pending.get(guildId, user)),
     adminReservation: (id) => findAdminOperation.get(guildId, id),
-    reconcileAdmin(row, rolePresent) {
+    reconcileAdmin(row, rolePresent, audit) {
       const current = findAdminOperation.get(guildId, row.id);
       const team = findTeam.get(guildId, row.team_id);
       if (!current || team?.state !== 'active' || team.role_id !== row.role_id) return { reason: 'stale_confirmation' };
       if (rolePresent !== (row.kind === 'join')) return { reason: 'participation_review' };
       return finalize({ operation: { id: row.id, team, joinedAt: membership.get(guildId, row.user_id)?.joined_at },
-        kind: row.kind, teamId: row.team_id, userId: row.user_id, admin: { successor: row.successor_id } });
+        kind: row.kind, teamId: row.team_id, userId: row.user_id, admin: { successor: row.successor_id }, audit, recovering: true });
     },
     previewLeave: (serverId, userId, teamId) => check('leave', serverId, userId, teamId),
-    expel: (serverId, actor, userId, teamId, version, joinedAt) =>
-      change('leave', serverId, userId, teamId, joinedAt, null, { actor, version }),
-    join: (serverId, userId, teamId) => change('join', serverId, userId, teamId),
-    acceptInvite: (serverId, userId, inviteId) => isTeamId(inviteId)
-      ? change('join', serverId, userId, undefined, undefined, inviteId)
+    expel: (serverId, actor, userId, teamId, version, joinedAt, audit) =>
+      change('leave', serverId, userId, teamId, joinedAt, null, { actor, version }, undefined, audit),
+    join: (serverId, userId, teamId, audit) => change('join', serverId, userId, teamId, undefined, null, undefined, undefined, audit),
+    acceptInvite: (serverId, userId, inviteId, audit) => isTeamId(inviteId)
+      ? change('join', serverId, userId, undefined, undefined, inviteId, undefined, undefined, audit)
       : { result: 'denied', reason: 'invite_invalid' },
-    leave: (serverId, userId, teamId, joinedAt) => typeof joinedAt === 'string'
-      ? change('leave', serverId, userId, teamId, joinedAt)
+    leave: (serverId, userId, teamId, joinedAt, audit) => typeof joinedAt === 'string'
+      ? change('leave', serverId, userId, teamId, joinedAt, null, undefined, undefined, audit)
       : { result: 'denied', reason: 'stale_confirmation' },
   };
 }

@@ -9,6 +9,7 @@ import { createTeamCreationService } from './modules/teams/creation.js';
 import { createTeamQueries } from './modules/teams/queries.js';
 import { createAdminInterventions } from './modules/teams/admin-interventions.js';
 import { createAdminInterventionHandler } from './interactions/admin-interventions.js';
+import { createTeamChannelPrivacy } from './modules/teams/channel-privacy.js';
 import { createTeamParticipation } from './modules/teams/participation.js';
 import { createTeamInvites } from './modules/teams/invites.js';
 import { createTeamManagement } from './modules/teams/management.js';
@@ -60,14 +61,27 @@ async function shutdown() {
 
 async function start() {
   try {
-    const recordAudit = createAuditService(database, { rest: client.rest, guildId, logChannelId, commands, adminUserIds });
+    const everyonePermissions = () => {
+      const guild = client.guilds.cache.get(guildId);
+      if (guild?.available && guild.shard?.status === Status.Ready) return guild.roles.cache.get(guildId)?.permissions.bitfield;
+    };
+    const recordAudit = createAuditService(database, {
+      rest: client.rest, guildId, logChannelId, commands, adminUserIds, botUserId: () => client.user?.id, everyonePermissions,
+    });
     const publisher = new REST({ version: '10', retries: 0 }).setToken(token);
     const teamPanel = createTeamPanelService(database, { client, publisher, guildId, channelId: teamPanelChannelId });
+    const gatewayChannels = () => {
+      const guild = client.guilds.cache.get(guildId);
+      if (client.isReady() && guild?.available && guild.shard?.status === Status.Ready) return [...guild.channels.cache.values()];
+    };
     const teamCreation = createTeamCreationService(database, {
-      rest: client.rest, writer: publisher, guildId, botUserId: () => client.user?.id, recruitmentRoleIds,
+      rest: client.rest, writer: publisher, guildId, botUserId: () => client.user?.id, recruitmentRoleIds, gatewayChannels,
     });
     const teamQueries = createTeamQueries(database, { rest: client.rest, guildId });
-    const participation = createTeamParticipation(database, { writer: publisher, guildId });
+    const checkTeamPrivacy = createTeamChannelPrivacy(database, {
+      rest: client.rest, guildId, botUserId: () => client.user?.id, everyonePermissions,
+    });
+    const participation = createTeamParticipation(database, { writer: publisher, guildId, checkTeamPrivacy });
     const interventions = createAdminInterventions(database, { participation, guildId, adminUserIds, rest: client.rest,
       botUserId: () => client.user?.id, recruitmentRoleIds });
     const teamInterventions = createAdminInterventionHandler({ interventions, recordAudit });
@@ -80,10 +94,7 @@ async function start() {
     const deletion = createTeamDeletion(database, {
       guildId, writer: publisher, adminUserIds, recruitmentRoleIds, botUserId: () => client.user?.id,
       protectedChannelIds: [teamPanelChannelId, logChannelId],
-      gatewayChannels: () => {
-        const guild = client.guilds.cache.get(guildId);
-        if (client.isReady() && guild?.available && guild.shard?.status === Status.Ready) return [...guild.channels.cache.values()];
-      },
+      gatewayChannels,
     });
     const teamDeletion = createDeletionHandler({ deletion, recordAudit });
     const handleParticipation = createParticipationHandler({ participation, teamQueries, recordAudit });

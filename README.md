@@ -16,12 +16,12 @@ JavaScript com ES Modules, Node.js 24.23.0 LTS, npm 11.21.3, Git 2.56.1, discord
 - `src/services/` contém o registro de comandos, o serviço de auditoria e os logs operacionais.
 - `src/templates/` renderiza o painel de equipes e os registros de auditoria para o Discord.
 - `src/index.js` conecta o bot ao Gateway.
-- `scripts/` contém o script de registro de comandos.
+- `scripts/` contém o registro de comandos e as ferramentas de recuperação.
 - `tests/` contém os testes automatizados.
 
 ## Instalação
 
-Na raiz do projeto, instale as versões fixadas no lockfile.
+Use Node.js 24 LTS a partir da versão 24.23.0 e npm 11 a partir da versão 11.21.3, conforme `package.json`. Na raiz do projeto, instale as versões fixadas no lockfile.
 
 ```bash
 npm ci
@@ -32,21 +32,23 @@ npm ci
 Na primeira configuração, crie o arquivo local de credenciais.
 
 ```bash
-cp .env.example .env
+if [ ! -e .env ]; then
+  (umask 077; cp .env.example .env)
+fi
 chmod 600 .env
 ```
 
 Preencha o `.env` em um editor local.
 
-| Variável | Onde obter |
-| --- | --- |
-| `DISCORD_TOKEN` | Token do bot em **Bot** no Discord Developer Portal. Use o valor sem prefixo. |
-| `DISCORD_CLIENT_ID` | **Application ID** em **General Information** no Discord Developer Portal. |
-| `DISCORD_GUILD_ID` | ID do servidor de testes. Ative **Modo desenvolvedor** nas configurações avançadas do Discord, clique com o botão direito no servidor e selecione **Copiar ID do servidor**. |
-| `DISCORD_LOG_CHANNEL_ID` | Opcional. ID do canal de texto privado de auditoria no servidor de testes. |
-| `DISCORD_ADMIN_USER_IDS` | IDs das contas autorizadas a administrar o bot, separados por vírgulas. Com o Modo desenvolvedor ativo, use **Copiar ID do usuário** no menu de cada conta. Uma lista vazia bloqueia a administração. |
-| `DISCORD_TEAM_PANEL_CHANNEL_ID` | ID do canal de texto do servidor de testes destinado ao painel público de equipes. |
-| `DISCORD_TEAM_RECRUITMENT_ROLE_IDS` | Opcional. Até 25 IDs de cargos profissionais do servidor de testes, separados por vírgulas. |
+| Variável | Obrigatória | Configuração |
+| --- | --- | --- |
+| `DISCORD_TOKEN` | Sim | Token do bot em **Bot** no Discord Developer Portal, sem prefixo. |
+| `DISCORD_CLIENT_ID` | Sim | **Application ID** em **General Information** no Discord Developer Portal. |
+| `DISCORD_GUILD_ID` | Sim | ID do servidor autorizado. No Discord, ative **Modo desenvolvedor** para copiar os IDs. |
+| `DISCORD_LOG_CHANNEL_ID` | Não | ID do canal privado de auditoria. Sem ele, a auditoria fica no SQLite. |
+| `DISCORD_ADMIN_USER_IDS` | Não | IDs de usuários autorizados, separados por vírgulas. Uma lista vazia bloqueia a administração do bot. |
+| `DISCORD_TEAM_PANEL_CHANNEL_ID` | Não | ID do canal de texto da Central de Equipes. É necessário para publicar e usar o painel. |
+| `DISCORD_TEAM_RECRUITMENT_ROLE_IDS` | Não | Até 25 IDs de cargos profissionais elegíveis, separados por vírgulas. Sem a lista, esse campo fica indisponível. |
 
 Mantenha o token no ambiente local e fora do Git. Confirme que `DISCORD_GUILD_ID` aponta para o servidor de testes onde o bot está instalado. Deixe **Interactions Endpoint URL** em branco no Developer Portal para receber as interações pelo Gateway. [Discord Developer Portal](https://discord.com/developers/applications)
 
@@ -67,7 +69,7 @@ O script cria ou atualiza por nome os comandos da aplicação exclusivamente no 
 
 O SQLite guarda um painel ativo por servidor. Se a API confirmar a exclusão da mensagem, o comando publica uma substituta. Ao configurar outro canal e publicar, a mensagem antiga permanece no histórico e seus botões se tornam inativos. Publicações e cliques são registrados na auditoria.
 
-Se o Discord ficar sem confirmar uma criação, o bot mantém uma reserva em `team_panel_publications` para evitar duplicatas. A recuperação exige conferir o canal indicado nessa tabela. Com o bot parado e após o backup, um responsável deve reconciliar o ID da mensagem encontrada com `team_panels` e só então liberar a reserva correspondente. Quando for possível confirmar que o Discord não criou a mensagem, basta liberar a reserva daquele servidor para permitir nova publicação.
+Se a criação ou a edição do painel ficar sem confirmação, a reserva permanece em `team_panel_publications`. O campo `message_id` identifica a mensagem de uma edição, enquanto uma criação usa o `nonce` e o canal registrados. Com o bot parado e após o backup, um responsável deve verificar a mensagem no Discord e reconciliar `team_panels` antes de liberar a reserva. A intenção fica ligada à auditoria pelo `nonce`, mesmo quando a ação exige reconciliação manual.
 
 ## Consultas de equipes
 
@@ -293,24 +295,22 @@ O `npm start` cria `data/gadget.sqlite` na primeira execução. A conexão habil
 
 As migrações em `src/database/migrations/` são aplicadas em ordem em uma transação e registradas em `schema_migrations`. Para evoluir o banco, acrescente um novo arquivo numerado. Os arquivos já aplicados são imutáveis. Uma falha reverte o lote pendente e um histórico incompatível interrompe a inicialização. [Transações no SQLite](https://sqlite.org/lang_transaction.html)
 
-### Backup local
+### Backup e hospedagem
 
-Encerre todas as instâncias do bot e aguarde o fechamento do SQLite. Na raiz do projeto, crie uma cópia em um diretório exclusivo e privado.
-
-```bash
-mkdir -p backups
-backup_dir=$(mktemp -d backups/gadget.XXXXXXXX)
-install -m 600 data/gadget.sqlite "$backup_dir/gadget.sqlite"
-```
+O [guia de operação](docs/operacao.md) reúne separação entre ambientes, backup, verificação, restauração, migração de host, execução com systemd e atualização do bot. Consulte o [checklist de produção](docs/operacao.md#checklist-para-liberar-o-servidor-oficial) antes da liberação.
 
 ## Canal de auditoria
 
-1. Crie manualmente um canal de texto no servidor de testes. Confirme que somente as pessoas autorizadas conseguem visualizá-lo, incluindo a verificação das permissões de `@everyone` e dos demais cargos.
+1. Crie manualmente um canal de texto no servidor de testes. Negue explicitamente **Ver canal** a `@everyone` e conceda essa permissão diretamente ao bot e aos usuários em `DISCORD_ADMIN_USER_IDS`. Concessões de visualização por cargo ou a outros membros impedem a publicação. Confira também o acesso efetivo do proprietário e de quem possui **Administrador**, pois o Discord permite que essas contas ignorem os overwrites.
 2. Conceda ao bot as permissões **Ver canal** e **Enviar mensagens** nesse canal.
 3. Copie o ID do canal e preencha `DISCORD_LOG_CHANNEL_ID` no `.env` existente. Reinicie com `npm start`.
 4. Execute `/help` no servidor de testes. A resposta continua privada. O registro de auditoria aparece separadamente no canal de logs, em um container verde e sem menções automáticas. [Permissões do Discord](https://docs.discord.com/developers/topics/permissions) · [Components V2](https://docs.discord.com/developers/components/using-message-components)
 
-A auditoria grava primeiro em `audit_logs` e publica no Discord após a gravação. Um canal ausente ou indisponível gera um `WARN` e a ação permanece registrada no banco local. Depois de restaurar o canal, novos eventos voltam a ser enviados. O terminal usa `INFO`, `WARN` e `ERROR` para mensagens operacionais.
+A migração `011_transactional_audit.sql` registra as intenções em `audit_operation_intents` junto com as reservas. O `operation_id` correlaciona intenção e resultado em `audit_logs`. Alterações locais e finalizações confirmadas gravam seu resultado na transação do SQLite. As chamadas ao Discord ocorrem fora da transação. Uma interrupção após a chamada pode exigir a revisão da reserva, mesmo que o Discord tenha aplicado a alteração.
+
+A publicação ocorre após o commit. Um canal ausente, indisponível ou com privacidade insuficiente mantém a auditoria local. O bot reivindica cada tentativa de publicação antes do envio, preserva o registro mesmo em caso de falha e não repete automaticamente a publicação nem a operação de domínio. `publication_pending = 1` indica um registro elegível ainda sem tentativa. Valor `0` não comprova entrega.
+
+Os ingressos conferem a categoria, o vínculo dos canais, a sincronização dos overwrites e as concessões de visualização antes de atribuir o cargo. A validação identifica divergências observáveis pelo bot. Confira no servidor quais contas têm **Administrador**, a hierarquia efetiva e os cargos de equipe atribuídos manualmente.
 
 Para conferir as migrações e as últimas ações em modo somente leitura, execute na raiz do projeto.
 
@@ -319,7 +319,8 @@ node --input-type=module -e '
   import { DatabaseSync } from "node:sqlite";
   using db = new DatabaseSync("data/gadget.sqlite", { readOnly: true });
   console.table(db.prepare("SELECT version, name, applied_at FROM schema_migrations ORDER BY version").all());
-  console.table(db.prepare("SELECT occurred_at, action, result FROM audit_logs ORDER BY occurred_at DESC LIMIT 5").all());
+  console.table(db.prepare("SELECT occurred_at, action, result, operation_id FROM audit_logs ORDER BY occurred_at DESC LIMIT 5").all());
+  console.table(db.prepare("SELECT started_at, kind, operation_id FROM audit_operation_intents ORDER BY started_at DESC LIMIT 5").all());
 '
 ```
 
@@ -333,16 +334,39 @@ Os testes usam bancos em memória ou arquivos temporários e simulam a API do Di
 
 ## Comandos disponíveis
 
-| Comando | Categoria | Descrição |
-| --- | --- | --- |
-| `/help` | Membros | Exibe os comandos disponíveis do bot GADGET em uma resposta privada. |
-| `/admin equipe adicionar equipe membro motivo` | Administradores | Adiciona um integrante ignorando restrições de ingresso. |
-| `/admin equipe remover equipe membro motivo [novo-lider]` | Administradores | Remove administrativamente um integrante. |
-| `/admin membro resetar-cooldown membro motivo` | Administradores | Remove a restrição de entrada de 24 horas. |
-| `/admin painel publicar` | Administradores | Publica ou atualiza o painel de equipes no canal configurado. |
-| `/equipe convidar membro:@Usuário` | Líderes | Convida um membro para sua equipe. |
-| `/equipe editar` | Líderes | Edita o nome, a descrição, o recrutamento e as funções procuradas. |
-| `/equipe expulsar membro:@Usuário motivo:Motivo` | Líderes | Remove um integrante da equipe. |
-| `/equipe transferir-lideranca membro:@Usuário` | Líderes | Transfere a liderança para outro integrante. |
-| `/equipe excluir` | Líderes | Exclui sua equipe quando você for o único integrante. |
-| `/admin equipe excluir equipe motivo` | Administradores | Exclui administrativamente uma equipe e seus recursos e permite retomar exclusões pendentes. |
+O `/help` mostra o registro de comandos conforme a autorização da conta. As regras de participação, convites, edição e cooldown estão em [Participação e cooldown](#participação-e-cooldown), [Convites de equipe](#convites-de-equipe) e [Gerenciamento pelo líder](#gerenciamento-pelo-líder).
+
+### Membros
+
+Disponível para membros do servidor configurado.
+
+| Comando | Descrição |
+| --- | --- |
+| `/help` | Exibe os comandos disponíveis do bot GADGET em uma resposta privada. |
+
+### Líderes
+
+Exigem liderança de uma equipe ativa no SQLite.
+
+| Comando | Descrição |
+| --- | --- |
+| `/equipe convidar membro:@Usuário` | Convida um membro para sua equipe. |
+| `/equipe editar` | Edita o nome, a descrição, o recrutamento e as funções procuradas. |
+| `/equipe expulsar membro:@Usuário motivo:Motivo` | Remove um integrante da equipe. |
+| `/equipe transferir-lideranca membro:@Usuário` | Transfere a liderança para outro integrante. |
+| `/equipe excluir` | Exclui sua equipe quando você for o único integrante. |
+
+### Administradores
+
+Exigem uma conta em `DISCORD_ADMIN_USER_IDS`. Consulte as [regras de intervenção](#intervenções-administrativas).
+
+| Comando | Descrição |
+| --- | --- |
+| `/admin equipe adicionar equipe membro motivo` | Adiciona um integrante ignorando restrições de ingresso. |
+| `/admin equipe remover equipe membro motivo [novo-lider]` | Remove administrativamente um integrante. |
+| `/admin membro resetar-cooldown membro motivo` | Remove a restrição de entrada de 24 horas. |
+| `/admin painel publicar` | Publica ou atualiza o painel de equipes no canal configurado. |
+| `/admin equipe excluir equipe motivo` | Exclui administrativamente uma equipe e seus recursos e permite retomar exclusões pendentes. |
+
+
+Consulte o [relatório da Sprint 11](security_best_practices_report.md) para os achados e as verificações que precedem o deploy oficial.

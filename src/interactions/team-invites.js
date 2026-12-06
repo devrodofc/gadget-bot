@@ -1,25 +1,30 @@
 import { MessageFlags } from 'discord.js';
 import { inviteMessages } from '../modules/teams/invites.js';
 import { isTeamId, participationMessages } from '../modules/teams/participation.js';
+import { auditSource, mutationAudit } from '../services/mutation-audit.js';
 import { logger } from '../services/logger.js';
 import { invitationsMessage } from '../templates/team-invites.js';
 import { myTeamMessage, participationMessage } from '../templates/team-queries.js';
 import { isPrivateTeamMessage } from './team-participation.js';
 
-async function audit(interaction, recordAudit, action, result, operation = {}, metadata = {}) {
+function event(interaction, action, result, operation = {}, metadata = {}) {
   const { invite, team, teamId, reason, operationId } = operation;
-  await recordAudit?.({ action: `team.invite.${action}`, result, origin: 'button', guildId: interaction.guildId,
+  return { action: `team.invite.${action}`, result, origin: 'button', guildId: interaction.guildId,
     interactionId: interaction.id, channelId: interaction.channelId, actorUserId: interaction.user?.id,
     teamId: team?.id ?? invite?.team_id ?? teamId,
     metadata: { name: team?.name ?? invite?.name, reason, operationId, ...metadata },
-  });
+  };
 }
+
+const audit = (interaction, recordAudit, ...args) => recordAudit?.(event(interaction, ...args));
 
 export async function myTeamOrInvites(interaction, { teamQueries, teamInvites }, recordAudit, page = 0) {
   const userId = interaction.user.id;
   const team = await teamQueries.mine(userId);
   if (team.state !== 'none' || !teamInvites) return myTeamMessage(team, userId);
-  const list = await teamInvites.list(userId, page);
+  const journal = mutationAudit(recordAudit, auditSource(interaction, 'button'), 'team.invite.expire',
+    ({ expired }) => event(interaction, 'expire', 'info', {}, { count: expired }));
+  const list = await teamInvites.list(userId, page, journal);
   if (list.expired) await audit(interaction, recordAudit, 'expire', 'info', {}, { count: list.expired });
   return list.entries.length ? invitationsMessage(list, userId) : myTeamMessage(team, userId);
 }
@@ -30,8 +35,11 @@ export async function handleInviteButton(interaction, context, recordAudit, pref
   const method = step === 'decline' ? 'decline' : 'accept';
   if (extra !== undefined || !isPrivateTeamMessage(interaction, owner) ||
       !(page ? /^\d{1,9}$/.test(value ?? '') : ['accept', 'decline'].includes(step) && isTeamId(value))) {
-    await audit(interaction, recordAudit, method, 'denied', { reason: 'invite_invalid' });
-    await interaction.reply({ content: inviteMessages.invite_invalid, flags: MessageFlags.Ephemeral });
+    try {
+      await interaction.reply({ content: inviteMessages.invite_invalid, flags: MessageFlags.Ephemeral });
+    } finally {
+      await audit(interaction, recordAudit, method, 'denied', { reason: 'invite_invalid' });
+    }
     return;
   }
 
@@ -49,11 +57,14 @@ export async function handleInviteButton(interaction, context, recordAudit, pref
   }
 
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const journal = mutationAudit(recordAudit, auditSource(interaction, 'button'), `team.invite.${method}`,
+    (outcome) => event(interaction, outcome.reason === 'invite_expired' ? 'expire' : method,
+      outcome.result, outcome, { inviteId: value }));
   let operation;
   try {
-    if (step === 'accept') operation = await context.participation.acceptInvite(interaction.guildId, owner, value);
+    if (step === 'accept') operation = await context.participation.acceptInvite(interaction.guildId, owner, value, journal);
     else {
-      const declined = context.teamInvites.decline(owner, value);
+      const declined = context.teamInvites.decline(owner, value, journal);
       operation = { ...declined, result: declined.reason ? 'denied' : 'success' };
     }
   } catch {

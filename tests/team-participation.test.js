@@ -47,6 +47,7 @@ function seed(db, { capacity = 6, recruitment = 'open', withMember = false, seco
 
 function setup(t, db, clock = () => now) {
   const writer = {
+    get: async (route) => ({ id: route.split('/').at(-1), permissions: '0', managed: false, mentionable: false }),
     put: t.mock.fn(async () => assert.equal(db.isTransaction, false)),
     delete: t.mock.fn(async () => assert.equal(db.isTransaction, false)),
   };
@@ -298,7 +299,7 @@ test('audita ingresso, saída, cooldown e bloqueio, e confirma links apenas depo
   const logChannelId = id(99);
   const post = t.mock.fn();
   const recordAudit = createAuditService(db, { commands, guildId: guild, logChannelId, rest: {
-    post, get: async () => ({ id: logChannelId, guild_id: guild, type: ChannelType.GuildText }),
+    post, get: async () => ({ id: logChannelId, guild_id: guild, type: ChannelType.GuildText, permission_overwrites: [{ id: guild, type: 0, deny: '1024', allow: '0' }] }),
   } });
   const handle = createParticipationHandler({ participation: service, recordAudit, teamQueries: {
     availableChannels: async () => [{ channel_id: channelId, purpose: 'general' }],
@@ -341,4 +342,32 @@ test('confirmação antiga expira após cinco minutos e não remove o cargo', as
   await handle(expired);
   assert.match(rendered(expired.reply.mock.calls[0].arguments[0]), /expirou/);
   assert.equal(writer.delete.mock.callCount(), 0);
+});
+
+test('verificação do cargo bloqueia ingresso sem realizar PUT e libera a reserva para nova tentativa', async (t) => {
+  using db = openDatabase(':memory:');
+  seed(db);
+  const { writer, service } = setup(t, db);
+  for (const current of [
+    { id: role, permissions: '8', managed: false, mentionable: false },
+    { id: role, permissions: '0', managed: true, mentionable: false },
+    { id: id(90), permissions: '0', managed: false, mentionable: false },
+  ]) {
+    writer.get = async (route, { signal }) => {
+      assert.equal(route, Routes.guildRole(guild, role));
+      assert.equal(db.isTransaction, false);
+      assert.ok(signal);
+      return current;
+    };
+    const result = await service.join(guild, member, teamId);
+    assert.equal(result.reason, 'unsafe_team_role');
+    assert.equal(storedMember(db), undefined);
+    assert.equal(storedOperation(db), undefined);
+  }
+  writer.get = async () => { throw new Error('Timeout simulado'); };
+  assert.equal((await service.join(guild, member, teamId)).reason, 'role_check_failed');
+  assert.equal(writer.put.mock.callCount(), 0);
+  assert.equal(storedOperation(db), undefined);
+  writer.get = async () => ({ id: role, permissions: '0', managed: false, mentionable: false });
+  assert.equal((await service.join(guild, member, teamId)).result, 'success');
 });

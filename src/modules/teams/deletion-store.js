@@ -85,7 +85,7 @@ export function createDeletionStore(database, guildId) {
   return {
     snapshot,
     list: (query) => list.all(guildId, query),
-    reserve(request, expected, now) {
+    reserve(request, expected, now, audit) {
       return transaction(() => {
         const current = snapshot(request);
         if (current.reason) return current;
@@ -101,14 +101,20 @@ export function createDeletionStore(database, guildId) {
           for (const { kind, resource_id } of resources) addResource.run(team.id, kind, resource_id);
           freeze.run(now, guildId, team.id);
         }
+        audit?.intent(team.id, team.id);
         return current;
       });
     },
     mark(teamId, kind, now) {
       if (mark.run(now, teamId, kind).changes !== 1) throw new Error('Progresso da exclusão indisponível.');
     },
-    review: (teamId) => review.run(teamId),
-    finalize(teamId) {
+    review(teamId, failure, audit) {
+      transaction(() => {
+        review.run(teamId);
+        audit?.persist(failure, teamId);
+      });
+    },
+    finalize(teamId, result, audit) {
       transaction(() => {
         if (reservation.get(teamId, guildId)?.state !== 'running' ||
             savedResources.all(teamId).filter(({ removed_at }) => removed_at).length !== teamChannels.length + 2) {
@@ -117,6 +123,7 @@ export function createDeletionStore(database, guildId) {
         clear.run(teamId);
         // A FK remove vínculos e convites na mesma transação. O cooldown independe da equipe.
         if (remove.run(guildId, teamId).changes !== 1) throw new Error('Equipe indisponível para finalização.');
+        audit?.persist(result, teamId);
       });
     },
   };

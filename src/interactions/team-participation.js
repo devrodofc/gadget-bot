@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { MessageFlags } from 'discord.js';
 import { isSnowflake } from '../config/env.js';
 import { isTeamId, participationPrefix } from '../modules/teams/participation.js';
+import { auditSource, mutationAudit } from '../services/mutation-audit.js';
 import { logger } from '../services/logger.js';
 import { leaveCancelledMessage, leaveConfirmationMessage, participationMessage } from '../templates/team-queries.js';
 
@@ -17,17 +18,21 @@ export function isPrivateTeamMessage(interaction, owner) {
 export function createParticipationHandler({ participation, teamQueries, recordAudit }) {
   const confirmations = new Map();
 
-  async function audit(interaction, kind, teamId, operation) {
+  function events(interaction, kind, teamId, operation) {
     const { result, reason, team, occupied, cooldown, operationId } = operation;
     const event = {
       guildId: interaction.guildId, interactionId: interaction.id, actorUserId: interaction.user?.id,
       channelId: interaction.channelId, origin: 'button', teamId, result,
       metadata: { reason, name: team?.name, occupied, capacity: team?.capacity, operationId },
     };
-    await recordAudit?.({ ...event, action: `team.${kind}` });
-    if (result === 'success' && cooldown) {
-      await recordAudit?.({ ...event, action: 'team.cooldown', metadata: { ...event.metadata, cooldown } });
-    }
+    return [
+      { ...event, action: `team.${kind}` },
+      ...(result === 'success' && cooldown ? [{ ...event, action: 'team.cooldown', metadata: { ...event.metadata, cooldown } }] : []),
+    ];
+  }
+
+  async function audit(...args) {
+    for (const event of events(...args)) await recordAudit?.(event);
   }
 
   return async function handleParticipation(interaction) {
@@ -37,9 +42,12 @@ export function createParticipationHandler({ participation, teamQueries, recordA
       isTeamId(target) && isPrivateTeamMessage(interaction, owner);
     if (!sourceAllowed) {
       const operation = { result: 'denied', reason: 'invalid_participant' };
-      await audit(interaction, kind, undefined, operation);
       const payload = participationMessage(operation, kind);
-      await interaction.reply({ ...payload, flags: payload.flags | MessageFlags.Ephemeral });
+      try {
+        await interaction.reply({ ...payload, flags: payload.flags | MessageFlags.Ephemeral });
+      } finally {
+        await audit(interaction, kind, undefined, operation);
+      }
       return;
     }
 
@@ -54,9 +62,13 @@ export function createParticipationHandler({ participation, teamQueries, recordA
     const teamId = isConfirmation ? (confirmed ? saved.teamId : undefined) : target;
     try {
       if (isConfirmation && !confirmed) {
-        await audit(interaction, 'leave', undefined, { result: 'denied', reason: 'stale_confirmation' });
-        const payload = participationMessage({ result: 'denied', reason: 'stale_confirmation' }, kind);
-        await interaction.reply({ ...payload, flags: payload.flags | MessageFlags.Ephemeral });
+        const operation = { result: 'denied', reason: 'stale_confirmation' };
+        const payload = participationMessage(operation, kind);
+        try {
+          await interaction.reply({ ...payload, flags: payload.flags | MessageFlags.Ephemeral });
+        } finally {
+          await audit(interaction, kind, undefined, operation);
+        }
         return;
       }
 
@@ -68,6 +80,8 @@ export function createParticipationHandler({ participation, teamQueries, recordA
         return;
       }
 
+      const journal = mutationAudit(recordAudit, auditSource(interaction, 'button'), `team.${kind}`,
+        (result) => events(interaction, kind, teamId, result));
       let operation;
       try {
         if (step === 'leave') {
@@ -80,9 +94,9 @@ export function createParticipationHandler({ participation, teamQueries, recordA
           }
           operation = { result: 'denied', reason: preview.reason };
         } else if (kind === 'join') {
-          operation = await participation.join(interaction.guildId, owner, teamId);
+          operation = await participation.join(interaction.guildId, owner, teamId, journal);
         } else {
-          operation = await participation.leave(interaction.guildId, owner, teamId, saved.joinedAt);
+          operation = await participation.leave(interaction.guildId, owner, teamId, saved.joinedAt, journal);
         }
       } catch {
         logger.error('Falha operacional ao registrar participação em equipe.');

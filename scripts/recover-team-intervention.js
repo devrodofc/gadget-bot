@@ -1,4 +1,4 @@
-import { REST } from 'discord.js';
+import { REST, Routes } from 'discord.js';
 import { commands } from '../src/commands/registry.js';
 import { readConfig } from '../src/config/env.js';
 import { openDatabase } from '../src/database/connection.js';
@@ -9,7 +9,7 @@ import { logger } from '../src/services/logger.js';
 
 try {
   const [operationId, expectedGuild, extra] = process.argv.slice(2);
-  const { token, guildId, adminUserIds, recruitmentRoleIds, logChannelId } = readConfig();
+  const { token, clientId, guildId, adminUserIds, recruitmentRoleIds, logChannelId } = readConfig();
   if (extra !== undefined || !isTeamId(operationId) || expectedGuild !== guildId) {
     logger.error('Informe o ID da operação e o ID do servidor de testes configurado.');
     process.exitCode = 1;
@@ -18,13 +18,17 @@ try {
     const rest = new REST({ version: '10', retries: 0 }).setToken(token);
     const participation = createTeamParticipation(db, { guildId });
     const interventions = createAdminInterventions(db, { participation, guildId, adminUserIds, recruitmentRoleIds, rest });
-    const operation = await interventions.recover(operationId);
+    const recordAudit = createAuditService(db, {
+      rest, guildId, logChannelId, commands, adminUserIds, botUserId: () => clientId,
+      everyonePermissions: async (signal) => (await rest.get(Routes.guildRoles(guildId), { signal }))
+        .find(({ id }) => id === guildId)?.permissions,
+    });
+    const operation = await interventions.recover(operationId, recordAudit);
     if (operation.result !== 'success') {
       logger.error(interventionMessages[operation.reason] ?? participationMessages[operation.reason]);
       process.exitCode = 1;
     } else {
       const { row } = operation;
-      const recordAudit = createAuditService(db, { rest, guildId, logChannelId, commands, adminUserIds });
       const request = { guild: guildId, actor: row.actor_id, user: row.user_id, kind: row.kind, motive: row.admin_motive };
       const source = { interactionId: row.admin_interaction_id, channelId: row.admin_channel_id };
       for (const event of interventionAudit(request, source, operation, 'recovered')) await recordAudit(event);

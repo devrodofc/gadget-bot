@@ -35,7 +35,8 @@ function seed(db, { capacity = 6, second = false } = {}) {
 
 function setup(t, db, clock = () => now) {
   const rest = { get: t.mock.fn(async (route) => ({ user: { id: route.split('/').at(-1), bot: route.endsWith(bot) } })) };
-  const writer = { put: t.mock.fn(async () => assert.equal(db.isTransaction, false)) };
+  const writer = {
+    get: async (route) => ({ id: route.split('/').at(-1), permissions: '0', managed: false, mentionable: false }), put: t.mock.fn(async () => assert.equal(db.isTransaction, false)) };
   return { teamInvites: createTeamInvites(db, { rest, guildId: guild, clock }),
     participation: createTeamParticipation(db, { writer, guildId: guild, clock }), writer, rest };
 }
@@ -138,7 +139,12 @@ test('comando preserva convite com DM desativada, registra auditoria e mostra co
     isChatInputCommand: () => true, commandName: 'equipe', options: { getSubcommandGroup: () => null, getSubcommand: () => 'convidar', getUser: () => ({ id: guest }) },
     reply: t.mock.fn(), deferReply: t.mock.fn(), editReply: t.mock.fn() };
   const inviteWriter = { post: t.mock.fn(async (route) => {
-    if (route === Routes.userChannels()) return { id: id(44), type: ChannelType.DM, recipients: [{ id: guest }] };
+    if (route === Routes.userChannels()) {
+      const { id: inviteId } = db.prepare('SELECT id FROM team_invites').get();
+      assert.equal(db.prepare("SELECT operation_id FROM audit_operation_intents WHERE kind = 'team.invite.delivery'").get().operation_id,
+        inviteId);
+      return { id: id(44), type: ChannelType.DM, recipients: [{ id: guest }] };
+    }
     throw new DiscordAPIError({ message: 'DM bloqueada' }, 50007, 403, 'POST', '/simulado', {});
   }) };
   await handleInteraction({ ...command, id: id(92), user: { id: rival } }, guild, commands, audit, { ...context, inviteWriter });
@@ -164,6 +170,9 @@ test('comando preserva convite com DM desativada, registra auditoria e mostra co
   assert.equal(state(db, db.prepare('SELECT id FROM team_invites').get().id), 'ACCEPTED');
   const recorded = db.prepare('SELECT action FROM audit_logs').all().map(({ action }) => action);
   assert.ok(recorded.includes('team.invite.send') && recorded.includes('team.invite.delivery') && recorded.includes('team.invite.accept'));
+  const delivery = db.prepare("SELECT operation_id, result FROM audit_logs WHERE action = 'team.invite.delivery'").get();
+  assert.equal(delivery.result, 'failure');
+  assert.equal(delivery.operation_id, db.prepare('SELECT id FROM team_invites').get().id);
 });
 
 test('recusa definitiva da API libera a reserva sem aceitar o convite e equipe lotada impede emissão', async (t) => {

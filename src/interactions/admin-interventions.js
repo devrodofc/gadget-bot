@@ -5,6 +5,7 @@ import { participationMessages } from '../modules/teams/participation.js';
 import { formatTimestamp } from '../templates/brasilia-time.js';
 import { managementMessage } from '../templates/team-management.js';
 import { safeText } from '../templates/team-queries.js';
+import { auditSource, mutationAudit } from '../services/mutation-audit.js';
 import { createTeamConfirmations } from './team-confirmations.js';
 import { isPrivateTeamMessage } from './team-participation.js';
 
@@ -103,7 +104,10 @@ export function createAdminInterventionHandler({ interventions, recordAudit, now
       }
       let operation;
       try {
-        operation = await interventions.execute(request, preview, { interactionId: interaction.id, channelId: interaction.channelId });
+        const source = auditSource(interaction, 'button', request.user);
+        const journal = mutationAudit(recordAudit, source, `team.admin.${request.kind}`,
+          (result) => interventionAudit(request, source, result));
+        operation = await interventions.execute(request, preview, { interactionId: interaction.id, channelId: interaction.channelId }, journal);
       } catch {
         operation = { team: preview.team, result: 'failure', reason: 'execution_failed' };
       }

@@ -160,6 +160,13 @@ test('transferência preserva vínculos, invalida convites e revoga solicitaçõ
     assert.equal(helpText.includes('/equipe editar'), visible);
     assert.equal(helpText.includes('/equipe recrutamento'), false);
   }
+  const newExpulsion = slash(t, 90, 'expulsar', member);
+  newExpulsion.options.getUser = () => ({ id: leader });
+  await handleInteraction(newExpulsion, guild, commands, context.recordAudit, context);
+  await context.teamManagement.respond(click(t, 91, buttons(newExpulsion)[0], member));
+  assert.equal(context.writer.delete.mock.calls[0].arguments[0], Routes.guildMemberRole(guild, leader, role));
+  assert.equal(db.prepare('SELECT leader_id FROM teams').get().leader_id, member);
+  assert.equal(db.prepare('SELECT reason FROM team_cooldowns WHERE user_id = ?').get(leader).reason, 'expelled');
 });
 
 test('falha incerta no Discord mantém vínculo e reserva e não notifica administradores', async (t) => {

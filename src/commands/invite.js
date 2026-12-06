@@ -1,4 +1,5 @@
 import { ApplicationCommandOptionType, ChannelType, MessageFlags, Routes } from 'discord.js';
+import { auditSource, mutationAudit } from '../services/mutation-audit.js';
 import { isSnowflake } from '../config/env.js';
 import { inviteMessages } from '../modules/teams/invites.js';
 import { participationMessages } from '../modules/teams/participation.js';
@@ -24,13 +25,20 @@ export const inviteCommand = {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const leader = interaction.user.id;
     const target = interaction.options.getUser('membro', true).id;
-    const audit = (action, result, issued, metadata = {}) => recordAudit?.({
+    const event = (action, result, issued, metadata = {}) => ({
       action, result, origin: 'slash_command', guildId: interaction.guildId, channelId: interaction.channelId,
       interactionId: interaction.id, actorUserId: leader, targetUserId: target, teamId: issued.team?.id,
       metadata: { inviteId: issued.id, name: issued.team?.name, ...metadata },
     });
+    const audit = (...args) => recordAudit?.(event(...args));
+    const source = auditSource(interaction, 'slash_command', target);
+    const journal = mutationAudit(recordAudit, source, 'team.invite.send', (issued) => [
+      ...(issued.expired ? [event('team.invite.expire', 'info', {}, { count: issued.expired })] : []),
+      ...(!issued.reason ? [event('team.invite.send', 'success', issued)] : []),
+    ]);
+    const delivery = mutationAudit(recordAudit, source, 'team.invite.delivery');
     let issued;
-    try { issued = await teamInvites.issue(leader, target); }
+    try { issued = await teamInvites.issue(leader, target, journal, delivery); }
     catch { issued = { reason: 'execution_failed' }; }
     if (issued.expired) await audit('team.invite.expire', 'info', {}, { count: issued.expired });
     if (issued.reason) {
@@ -48,8 +56,11 @@ export const inviteCommand = {
       await inviteWriter.post(Routes.channelMessages(dm.id), { body: invitationDM(issued, interaction.guildId, teamInvites.panel()), signal });
       delivered = true;
     } catch {
-      await audit('team.invite.delivery', 'failure', issued);
+      // A entrega pode ter ocorrido mesmo que o Discord não tenha devolvido a resposta.
     }
+    const deliveryEvent = { ...event('team.invite.delivery', delivered ? 'success' : 'failure', issued), operationId: issued.id };
+    if (delivered) recordAudit?.local?.(deliveryEvent);
+    else await recordAudit?.(deliveryEvent);
     await interaction.editReply(delivered ? 'Convite registrado e enviado por mensagem privada.' :
       'Convite registrado. A entrega por mensagem privada não foi confirmada. O convite permanece disponível na Central de Equipes.');
     return { auditHandled: true };

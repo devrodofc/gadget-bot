@@ -1,5 +1,6 @@
 import { ApplicationCommandOptionType, MessageFlags } from 'discord.js';
 import { TeamPanelError } from '../../modules/teams/panel.js';
+import { auditSource, mutationAudit } from '../../services/mutation-audit.js';
 import { logger } from '../../services/logger.js';
 
 const { Subcommand, String: Text, User } = ApplicationCommandOptionType;
@@ -52,7 +53,7 @@ export const admin = {
     }],
   }],
 
-  async execute(interaction, _commands, { teamPanel, teamDeletion, teamInterventions }) {
+  async execute(interaction, _commands, { teamPanel, teamDeletion, teamInterventions, recordAudit }) {
     const group = interaction.options?.getSubcommandGroup(false);
     if (group === 'equipe' && interaction.options.getSubcommand() === 'excluir') return teamDeletion.command(interaction, 'admin');
     if (group === 'equipe' || group === 'membro') return teamInterventions.command(interaction);
@@ -60,7 +61,12 @@ export const admin = {
 
     let publication;
     try {
-      publication = await teamPanel.publish(interaction.guildId);
+      const source = auditSource(interaction, 'slash_command');
+      const audit = mutationAudit(recordAudit, source, 'admin.panel.publish', (publication) => ({
+        ...source, action: 'command.execute', result: publication.result ?? 'info',
+        metadata: { command: 'admin painel publicar', outcome: publication.outcome, uncertain: publication.uncertain },
+      }));
+      publication = await teamPanel.publish(interaction.guildId, audit);
     } catch (error) {
       if (!(error instanceof TeamPanelError)) throw error;
       await interaction.editReply(error.message);

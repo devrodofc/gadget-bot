@@ -12,7 +12,7 @@ const logChannelId = '123456789012345679';
 const interactionId = '123456789012345680';
 const actorUserId = '123456789012345681';
 const channelId = '123456789012345685';
-const logChannel = { id: logChannelId, guild_id: guildId, type: ChannelType.GuildText };
+const logChannel = { id: logChannelId, guild_id: guildId, type: ChannelType.GuildText, permission_overwrites: [{ id: guildId, type: 0, deny: '1024', allow: '0' }] };
 const [help] = commands;
 const event = {
   guildId, interactionId, actorUserId, channelId,
@@ -225,4 +225,15 @@ test('uma falha no SQLite impede publicar um evento sem registro local', async (
   await record(event);
   assert.equal(rest.get.mock.callCount(), 0);
   assert.deepEqual(logs[2].mock.calls[0].arguments, ['[ERROR] Falha ao gravar o evento de auditoria no SQLite.']);
+});
+
+test('um canal sem bloqueio de @everyone conserva auditoria local de eventos comuns e administrativos', async (t) => {
+  using database = openDatabase(':memory:');
+  const { record, rest, rows } = auditFixture(t, database);
+  rest.get.mock.mockImplementation(async () => ({ ...logChannel, permission_overwrites: [] }));
+  await record(event);
+  await record({ ...event, interactionId: '123456789012345686', origin: 'button',
+    action: 'team.manage.expel', metadata: { name: 'Pixel Forge', motive: 'Teste' } });
+  assert.equal(rows().length, 2);
+  assert.equal(rest.post.mock.callCount(), 0);
 });

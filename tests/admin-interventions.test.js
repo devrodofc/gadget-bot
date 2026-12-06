@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { ChannelType, DiscordAPIError, MessageFlags, PermissionFlagsBits, Routes } from 'discord.js';
 import { commands } from '../src/commands/registry.js';
@@ -47,6 +50,7 @@ function setup(t, db, members = []) {
     },
   };
   const writer = {
+    get: async (route) => roles.find(({ id }) => route === Routes.guildRole(guild, id)),
     put: t.mock.fn(async (route) => {
       assert.equal(db.isTransaction, false);
       await faults.change('join', route);
@@ -61,7 +65,7 @@ function setup(t, db, members = []) {
   const clock = () => now;
   const participation = createTeamParticipation(db, { guildId: guild, writer, clock });
   const interventions = createAdminInterventions(db, { participation, guildId: guild, adminUserIds: admins, rest, botUserId: () => bot, clock });
-  const auditRest = { get: async () => ({ id: channel, guild_id: guild, type: ChannelType.GuildText }), post: t.mock.fn() };
+  const auditRest = { get: async () => ({ id: channel, guild_id: guild, type: ChannelType.GuildText, permission_overwrites: [{ id: guild, type: 0, deny: '1024', allow: '0' }] }), post: t.mock.fn() };
   for (const level of ['info', 'warn', 'error']) t.mock.method(console, level, () => {});
   const recordAudit = createAuditService(db, { rest: auditRest, guildId: guild, logChannelId: channel, commands, adminUserIds: admins });
   const teamInterventions = createAdminInterventionHandler({ interventions, recordAudit, now: clock });
@@ -279,4 +283,42 @@ test('auditoria registra remoção, sucessão e reset sem menções de notifica�
   assert.match(JSON.stringify(logs[2].components), /Cooldown resetado.*Término original.*BRT/);
   assert.ok(logs.every((body) => body.allowed_mentions.users.length === 0));
   assert.equal(c.cooldowns.active(guild, leader, start), undefined);
+});
+
+test('uma adição administrativa em outra conexão preserva a última vaga já reservada', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'gadget-intervention-race-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, 'teams.sqlite');
+  using db = openDatabase(path);
+  using other = openDatabase(path);
+  const context = setup(t, db);
+  db.exec("UPDATE teams SET recruitment = 'open', capacity = 2");
+  const inProgress = Promise.withResolvers(), finish = Promise.withResolvers();
+  context.faults.change = async () => { inProgress.resolve(); await finish.promise; };
+  const ordinary = context.participation.join(guild, id(66), teamId);
+  await inProgress.promise;
+  try {
+    const concurrent = createTeamParticipation(other, { guildId: guild, writer: context.writer });
+    const result = await concurrent.adminChange('join', guild, player, teamId, undefined, {
+      ...source, actor: admin, motive: request.motive, roleId: role, version: 0, name: 'Pixel Forge',
+    });
+    assert.equal(result.reason, 'reserved_team_seat');
+    assert.equal(context.writer.put.mock.callCount(), 1);
+  } finally { finish.resolve(); }
+  assert.equal((await ordinary).result, 'success');
+  assert.equal((await perform(context)).occupied, 3);
+  assert.deepEqual(other.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('remoção administrativa, reset e ingresso voluntário preservam a associação única', async (t) => {
+  using db = openDatabase(':memory:');
+  const c = setup(t, db);
+  assert.equal((await perform(c)).result, 'success');
+  assert.equal((await perform(c, { ...request, kind: 'leave' })).result, 'success');
+  db.exec("UPDATE teams SET recruitment = 'open'");
+  assert.equal((await c.participation.join(guild, player, teamId)).reason, 'active_cooldown');
+  assert.equal((await perform(c, { ...request, kind: 'reset' })).result, 'success');
+  assert.equal((await c.participation.join(guild, player, teamId)).result, 'success');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM team_members WHERE user_id = ?').get(player).n, 1);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });

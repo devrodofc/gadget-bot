@@ -1,3 +1,4 @@
+import { auditSource, mutationAudit } from '../services/mutation-audit.js';
 import { MessageFlags } from 'discord.js';
 import { deletionMessages, deletionPrefix } from '../modules/teams/deletion-rules.js';
 import { cleanMotive } from '../modules/teams/management.js';
@@ -10,16 +11,18 @@ import { isPrivateTeamMessage } from './team-participation.js';
 export function createDeletionHandler({ deletion, recordAudit, now }) {
   const { remember, take } = createTeamConfirmations(now);
 
-  async function audit(interaction, origin, operation, request = {}) {
-    await recordAudit?.({
+  function event(interaction, origin, operation, request = {}) {
+    return {
       guildId: interaction.guildId, interactionId: interaction.id, channelId: interaction.channelId,
       actorUserId: interaction.user.id, teamId: operation.team?.id, action: 'team.delete', origin,
       result: operation.result ?? 'denied',
       metadata: { reason: operation.reason, name: operation.team?.name, motive: request.motive, mode: request.mode,
         affected: operation.occupied, recovery: operation.recovery, removed: operation.removed,
         remaining: operation.remaining, cancelled: operation.cancelled },
-    });
+    };
   }
+
+  const audit = (...args) => recordAudit?.(event(...args));
 
   async function open(interaction, mode, target, motive, origin) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
@@ -79,8 +82,11 @@ export function createDeletionHandler({ deletion, recordAudit, now }) {
       }
 
       let operation;
-      try { operation = await deletion.execute(request, preview); }
-      catch { operation = { team: preview.team, result: 'failure', reason: 'deletion_failed', recovery: preview.recovery }; }
+      try {
+        const journal = mutationAudit(recordAudit, auditSource(interaction, 'button'), 'team.delete',
+          (result) => event(interaction, 'button', result, request));
+        operation = await deletion.execute(request, preview, journal);
+      } catch { operation = { team: preview.team, result: 'failure', reason: 'deletion_failed', recovery: preview.recovery }; }
       await audit(interaction, 'button', operation, request);
       if (operation.result === 'success') {
         await interaction.editReply(deletionMessage('## 🗑️ Equipe excluída',

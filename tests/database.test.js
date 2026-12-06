@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -29,7 +29,7 @@ test('inicializa o banco, habilita chaves estrangeiras e reaplica migrações co
     [4, '004_teams.sql'],
     [5, '005_team_participation.sql'],
     [6, '006_team_invites.sql'],
-    [7, '007_team_leadership.sql'], [8, '008_team_deletions.sql'], [9, '009_team_renames.sql'], [10, '010_admin_participation.sql'],
+    [7, '007_team_leadership.sql'], [8, '008_team_deletions.sql'], [9, '009_team_renames.sql'], [10, '010_admin_participation.sql'], [11, '011_transactional_audit.sql'],
   ]);
   assert.match(applied[0].applied_at, /Z$/);
   migrate(database);
@@ -52,8 +52,10 @@ test('adiciona channel_id sem alterar registros ou o histórico da migração or
 
   migrate(database);
 
-  const { channel_id: channelId, ...preserved } = database.prepare('SELECT * FROM audit_logs').get();
+  const { channel_id: channelId, operation_id: operationId, publication_pending: pending, ...preserved } = database.prepare('SELECT * FROM audit_logs').get();
   assert.equal(channelId, null);
+  assert.equal(operationId, null);
+  assert.equal(pending, 0);
   assert.deepEqual(preserved, { ...original });
   assert.deepEqual(database.prepare('SELECT * FROM schema_migrations WHERE version = 1').get(), applied);
 });
@@ -109,5 +111,53 @@ test('preserva registros e IDs grandes como TEXT após fechar e reabrir o arquiv
   assert.equal(row.channel_id, channelId);
   assert.equal(row.channel_type, 'text');
   assert.equal(new Date(row.occurred_at).toISOString(), row.occurred_at);
-  assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 10);
+  assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 11);
+});
+
+test('migra bancos das versões 004 e 007 e preserva vínculos e reservas após a reabertura', (t) => {
+  const base = temporaryDirectory(t);
+  const source = new URL('../src/database/migrations/', import.meta.url);
+  const guild = '123456789012345678';
+  const leader = '123456789012345679';
+  const team = 'd7596721-712a-495f-8e6f-437fef606231';
+  const actor = '123456789012345699';
+  const role = '123456789012345680';
+  const now = '2026-12-05T21:00:00.000Z';
+
+  for (const version of [4, 7]) {
+    const directory = join(base, String(version));
+    mkdirSync(directory);
+    for (const file of readdirSync(source).sort().slice(0, version)) {
+      copyFileSync(new URL(file, source), join(directory, file));
+    }
+    const path = join(base, `v${version}.sqlite`);
+    {
+      using old = new DatabaseSync(path, { enableForeignKeyConstraints: true });
+      migrate(old, pathToFileURL(`${directory}/`));
+      old.exec('BEGIN');
+      old.prepare(`INSERT INTO teams (id,guild_id,name,normalized_name,leader_id,recruitment,state,creation_stage,role_id,category_id,created_at,updated_at)
+        VALUES (?,?,'Pixel Forge','pixel forge',?,'open','active','finalize',?,?,?,?)`)
+        .run(team, guild, leader, role, '123456789012345681', now, now);
+      old.prepare('INSERT INTO team_members VALUES (?, ?, ?, ?)').run(team, guild, leader, now);
+      old.exec('COMMIT');
+      if (version >= 7) {
+        old.prepare(`INSERT INTO team_participation_operations
+          (id,guild_id,user_id,team_id,role_id,kind,state,started_at,actor_id)
+          VALUES (?, ?, ?, ?, ?, 'join', 'needs_review', ?, ?)`).run(team, guild, actor, team, role, now, actor);
+      }
+    }
+    using db = openDatabase(path);
+    assert.equal(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version, 11);
+    assert.equal(db.prepare('SELECT user_id FROM team_members').get().user_id, leader);
+    assert.equal(db.prepare('SELECT management_version FROM teams').get().management_version, 0);
+    if (version >= 7) {
+      const pending = db.prepare('SELECT user_id, state, admin_motive FROM team_participation_operations').get();
+      assert.deepEqual({ ...pending }, { user_id: actor, state: 'needs_review', admin_motive: null });
+    }
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    const ledger = db.prepare('SELECT * FROM schema_migrations ORDER BY version').all();
+    migrate(db);
+    assert.deepEqual(db.prepare('SELECT * FROM schema_migrations ORDER BY version').all(), ledger);
+  }
 });

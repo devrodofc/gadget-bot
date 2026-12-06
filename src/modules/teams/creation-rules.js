@@ -67,6 +67,11 @@ const staffPermissions = new PermissionsBitField([
   PermissionFlagsBits.ViewGuildInsights,
 ]).bitfield;
 
+export function isUnprivilegedTeamRole(role, roleId, guildId) {
+  return role?.id === roleId && roleId !== guildId && (!role.guild_id || role.guild_id === guildId) &&
+    role.managed === false && role.mentionable === false && role.permissions === '0';
+}
+
 export function eligibleRecruitmentRoles(roles, configuredIds, guildId) {
   return roles.filter((role) => role.id !== guildId && (!role.guild_id || role.guild_id === guildId) &&
     configuredIds.includes(role.id) && !role.managed &&

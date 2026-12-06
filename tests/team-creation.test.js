@@ -9,6 +9,8 @@ import { readConfig } from '../src/config/env.js';
 import { openDatabase } from '../src/database/connection.js';
 import { handleInteraction } from '../src/interactions/handle-interaction.js';
 import { createTeamCreationService } from '../src/modules/teams/creation.js';
+import { createTeamParticipation } from '../src/modules/teams/participation.js';
+import { createTeamInvites } from '../src/modules/teams/invites.js';
 import { createTeamCooldowns } from '../src/modules/teams/cooldowns.js';
 import { teamCategoryName, teamFormId, validateDraft } from '../src/modules/teams/creation-rules.js';
 import { createAuditService } from '../src/services/audit.js';
@@ -61,7 +63,7 @@ function fixture(t, database, settings = {}) {
       called.push(row.creation_stage);
       if (row.creation_stage === settings.failStage) throw settings.error ?? discordError();
       if (route === Routes.guildRoles(guildId)) {
-        const role = { ...body, id: createdRole, position: settings.createdPosition ?? 1 };
+        const role = { ...body, managed: false, id: createdRole, position: settings.createdPosition ?? 1 };
         roles.push(role);
         return role;
       }
@@ -89,6 +91,7 @@ function fixture(t, database, settings = {}) {
     }),
   };
   const config = {
+    gatewayChannels: settings.gatewayChannels ?? (() => []),
     rest, writer, guildId, botUserId: () => botId,
     recruitmentRoleIds: [profession, staffRole, managedRole, foreignRole],
   };
@@ -317,7 +320,7 @@ test('o envio do modal audita antes de confirmar em privado e rejeita painel ina
   const post = t.mock.fn();
   const logChannelId = id(98);
   const record = createAuditService(db, { commands, guildId, logChannelId, rest: {
-    get: async () => ({ id: logChannelId, guild_id: guildId, type: ChannelType.GuildText }), post,
+    get: async () => ({ id: logChannelId, guild_id: guildId, type: ChannelType.GuildText, permission_overwrites: [{ id: guildId, type: 0, deny: '1024', allow: '0' }] }), post,
   } });
   const values = { name: text.name, description: text.description, recruitment: ['open'], roles: text.roleIds };
   let active = true;
@@ -352,4 +355,41 @@ test('o envio do modal audita antes de confirmar em privado e rejeita painel ina
     ['success', null], ['denied', 'already_member'], ['denied', 'inactive_panel'],
   ]);
   assert.deepEqual(JSON.parse(rows[0].metadata), { name: 'Pixel Forge', recruitment: 'open' });
+});
+
+test('rollback mantém a categoria se houver filho ofuscado ou se o Gateway estiver indisponível', async (t) => {
+  for (const gatewayChannels of [() => [{ id: id(98), parentId: id(21) }], () => undefined]) {
+    using db = openDatabase(':memory:');
+    const { service, writer, snapshot } = fixture(t, db, { failStage: 'assign_role', gatewayChannels });
+    const result = await service.create(guildId, leaderId, text);
+    assert.equal(result.reason, 'recovery_failed');
+    assert.equal(snapshot()[0].state, 'needs_review');
+    const routes = writer.delete.mock.calls.map(({ arguments: [route] }) => route);
+    assert.ok(!routes.includes(Routes.channel(id(98))));
+    assert.ok(!routes.includes(Routes.channel(id(21))));
+  }
+});
+
+test('criação, ingresso, saída e reingresso por convite preservam o cooldown e a integridade', async (t) => {
+  using db = openDatabase(':memory:');
+  const { service, rest, roles } = fixture(t, db);
+  const created = await service.create(guildId, leaderId, text);
+  assert.equal(created.result, 'success');
+  const teamId = created.team.id;
+  const member = id(60);
+  const now = Date.parse('2026-12-05T22:30:00.000Z');
+  const writer = { get: async () => roles.find(({ id }) => id === createdRole), put: t.mock.fn(), delete: t.mock.fn() };
+  const participation = createTeamParticipation(db, { guildId, writer, clock: () => now });
+  const invites = createTeamInvites(db, { guildId, rest, clock: () => now });
+  assert.equal((await participation.join(guildId, member, teamId)).result, 'success');
+  const { joinedAt } = participation.previewLeave(guildId, member, teamId);
+  const left = await participation.leave(guildId, member, teamId, joinedAt);
+  assert.equal(left.result, 'success');
+  assert.equal((await participation.join(guildId, member, teamId)).reason, 'active_cooldown');
+  const invite = await invites.issue(leaderId, member);
+  assert.equal((await participation.acceptInvite(guildId, member, invite.id)).result, 'success');
+  assert.equal(db.prepare('SELECT state FROM team_invites WHERE id = ?').get(invite.id).state, 'ACCEPTED');
+  assert.equal(createTeamCooldowns(db).active(guildId, member, now).expires_at, left.cooldown.expires_at);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM team_members').get().n, 2);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });

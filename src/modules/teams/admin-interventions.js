@@ -1,6 +1,9 @@
 import { DiscordAPIError, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes, Routes } from 'discord.js';
+import { immediateTransaction } from '../../database/transaction.js';
+import { mutationAudit } from '../../services/mutation-audit.js';
 import { isSnowflake } from '../../config/env.js';
 import { compareRoles, assignedRoles } from './creation.js';
+import { isUnprivilegedTeamRole } from './creation-rules.js';
 import { createTeamCooldowns } from './cooldowns.js';
 import { cleanMotive } from './management.js';
 import { isTeamId } from './participation.js';
@@ -39,8 +42,8 @@ export function createAdminInterventions(db, { participation, guildId, adminUser
   }
 
   function roleIsSafe(role) {
-    return role?.managed === false && role.permissions === '0' && role.mentionable === false &&
-      role.id !== guildId && !recruitmentRoleIds.includes(role.id) && !sharedRole.get(role.id);
+    return role && isUnprivilegedTeamRole(role, role.id, guildId) &&
+      !recruitmentRoleIds.includes(role.id) && !sharedRole.get(role.id);
   }
 
   async function fetchMember(user) {
@@ -60,13 +63,17 @@ export function createAdminInterventions(db, { participation, guildId, adminUser
       const value = query.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('pt-BR');
       return activeTeams.all(guild, value).map(({ name, value }) => ({ name, value }));
     },
-    async execute(request, expected, source) {
+    async execute(request, expected, source, audit) {
       const operation = preview(request);
       if (operation.reason) return { ...operation, result: 'denied' };
       const { guild, actor, kind, user, teamId, successor, motive } = request;
       if (kind === 'reset') {
-        const reset = cooldowns.reset(guild, user, expected.cooldown, clock());
-        return reset ? { cooldown: expected.cooldown, result: 'success' } : { reason: 'stale_confirmation', result: 'denied' };
+        return immediateTransaction(db, () => {
+          if (!cooldowns.reset(guild, user, expected.cooldown, clock())) return { reason: 'stale_confirmation', result: 'denied' };
+          const result = { cooldown: expected.cooldown, result: 'success' };
+          audit?.persist(result, source.interactionId);
+          return result;
+        });
       }
 
       const { team, joinedAt } = operation;
@@ -97,9 +104,9 @@ export function createAdminInterventions(db, { participation, guildId, adminUser
       if (!allowed(guild, actor)) return { team, reason: 'admin_denied', result: 'denied' };
       return participation.adminChange(kind, guild, user, teamId, joinedAt, {
         actor, successor, motive, version: team.leadership_version, roleId: team.role_id, name: team.name, ...source,
-      });
+      }, audit);
     },
-    async recover(id) {
+    async recover(id, recordAudit) {
       const row = isTeamId(id) && participation.adminReservation(id);
       if (!row) return { reason: 'stale_confirmation' };
       const [member, roles, successor] = await Promise.all([
@@ -113,7 +120,11 @@ export function createAdminInterventions(db, { participation, guildId, adminUser
       }
       if (row.successor_id && (successor?.user?.id !== row.successor_id ||
           successor.user.bot || !successor.roles.includes(row.role_id))) return { reason: 'admin_successor', row };
-      const operation = participation.reconcileAdmin(row, member?.roles.includes(row.role_id) ?? false);
+      const request = { guild: guildId, actor: row.actor_id, user: row.user_id, kind: row.kind, motive: row.admin_motive };
+      const source = { interactionId: row.admin_interaction_id, channelId: row.admin_channel_id };
+      const audit = mutationAudit(recordAudit, source, `team.admin.${row.kind}`,
+        (result) => interventionAudit(request, source, result, 'recovered'));
+      const operation = participation.reconcileAdmin(row, member?.roles.includes(row.role_id) ?? false, audit);
       return { ...operation, row };
     },
   };

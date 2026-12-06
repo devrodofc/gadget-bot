@@ -48,7 +48,7 @@ export function createTeamInvites(db, { rest, guildId, clock = Date.now }) {
   return {
     isLeader: (userId) => isSnowflake(userId) && Boolean(leaderTeam.get(guildId, userId)),
     panel: () => panel.get(guildId),
-    async issue(leaderId, userId) {
+    async issue(leaderId, userId, audit, delivery) {
       if (!isSnowflake(leaderId) || !leaderTeam.get(guildId, leaderId)) return { reason: 'invite_leader' };
       if (!isSnowflake(userId)) return { reason: 'invite_member' };
       let member;
@@ -70,15 +70,26 @@ export function createTeamInvites(db, { rest, guildId, clock = Date.now }) {
         const now = clock();
         const timestamp = new Date(now).toISOString();
         const expired = expire.run(timestamp, guildId, userId, timestamp, null, null).changes;
-        if (duplicate.get(guildId, team.id, userId)) return { reason: 'invite_duplicate', expired };
+        if (duplicate.get(guildId, team.id, userId)) {
+          const blocked = { reason: 'invite_duplicate', expired };
+          if (expired) audit?.persist(blocked);
+          return blocked;
+        }
         const id = randomUUID();
         insert.run(id, guildId, team.id, leaderId, userId, timestamp, new Date(now + 172_800_000).toISOString());
-        return { id, team, occupied: counts.occupied, expired };
+        const issued = { id, team, occupied: counts.occupied, expired };
+        audit?.persist(issued, id);
+        delivery?.intent(id, team.id);
+        return issued;
       });
     },
-    async list(userId, page = 0) {
+    async list(userId, page = 0, audit) {
       const now = new Date(clock()).toISOString();
-      const { rows, expired } = tx(() => ({ expired: expire.run(now, guildId, userId, now, null, null).changes, rows: list.all(guildId, userId, now, page) }));
+      const { rows, expired } = tx(() => {
+        const expired = expire.run(now, guildId, userId, now, null, null).changes;
+        if (expired) audit?.persist({ expired });
+        return { expired, rows: list.all(guildId, userId, now, page) };
+      });
       const pages = Math.max(1, Math.ceil((rows[0]?.total ?? 0) / 4));
       page = Math.min(page, pages - 1);
       const entries = rows.map((row) => ({ ...row,
@@ -90,17 +101,23 @@ export function createTeamInvites(db, { rest, guildId, clock = Date.now }) {
       }
       return { entries, page, pages, expired };
     },
-    decline(userId, inviteId) {
+    decline(userId, inviteId, audit) {
       return tx(() => {
         const timestamp = new Date(clock()).toISOString();
-        expire.run(timestamp, guildId, userId, timestamp, inviteId, inviteId);
+        const expired = expire.run(timestamp, guildId, userId, timestamp, inviteId, inviteId).changes;
         const invite = recipient.get(guildId, userId, inviteId);
         if (invite?.team_state !== 'active') return { reason: 'invite_invalid' };
-        if (invite.state === 'EXPIRED') return { reason: 'invite_expired' };
+        if (invite.state === 'EXPIRED') {
+          const outcome = { reason: 'invite_expired', result: 'denied' };
+          if (expired) audit?.persist(outcome, inviteId);
+          return outcome;
+        }
         if (invite?.state !== 'PENDING') return { reason: 'invite_invalid' };
         if (pending.get(guildId, userId)) return { reason: 'participation_pending' };
         decline.run(timestamp, inviteId);
-        return { invite };
+        const outcome = { invite, result: 'success' };
+        audit?.persist(outcome, inviteId);
+        return outcome;
       });
     },
   };

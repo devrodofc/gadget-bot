@@ -1,4 +1,5 @@
 import { ChannelType, PermissionFlagsBits, PermissionsBitField, Routes } from 'discord.js';
+import { immediateTransaction } from '../../database/transaction.js';
 import { isSnowflake } from '../../config/env.js';
 import { logger } from '../../services/logger.js';
 import { assignedRoles, compareRoles, hasExactOverwrites, overwrites } from './creation.js';
@@ -33,7 +34,7 @@ export function createTeamRename(db, { guildId, writer, botUserId, protectedChan
   `);
   const options = () => ({ signal: AbortSignal.timeout(8_000) });
 
-  async function apply(team, finalize) {
+  async function apply(team, finalize, audit, recovered = false) {
     const row = get.get(guildId, team.id);
     const source = { interactionId: row.interaction_id, channelId: row.channel_id, actorUserId: row.actor_id };
     const bot = botUserId?.();
@@ -95,12 +96,18 @@ export function createTeamRename(db, { guildId, writer, botUserId, protectedChan
         if (!validCategory(updated) || updated.name !== newCategory) throw new Error();
       }
       confirmCategory.run(new Date().toISOString(), team.id);
-      finalize(team, draft);
-      return { team, oldName: team.name, newName: draft.name, recruitment: draft.recruitment, source };
+      const result = { team, oldName: team.name, newName: draft.name, recruitment: draft.recruitment, source, recovered };
+      finalize(team, draft, result);
+      return result;
     } catch {
-      try { review.run(team.id); }
-      catch { logger.error('Falha ao encaminhar a renomeação para revisão.'); }
-      return { team, reason, result: 'failure' };
+      const failure = { team, reason, result: 'failure' };
+      try {
+        immediateTransaction(db, () => {
+          review.run(team.id);
+          audit?.persist(failure, source.interactionId);
+        });
+      } catch { logger.error('Falha ao encaminhar a renomeação para revisão.'); }
+      return failure;
     }
   }
 

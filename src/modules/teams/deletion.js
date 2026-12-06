@@ -34,10 +34,10 @@ export function createTeamDeletion(database, config) {
       }));
     },
 
-    async execute(request, expected) {
+    async execute(request, expected, audit) {
       const reason = validate(request);
       if (reason) return { reason, result: 'denied' };
-      const operation = store.reserve({ ...request, motive: cleanMotive(request.motive) || null }, expected, clock().toISOString());
+      const operation = store.reserve({ ...request, motive: cleanMotive(request.motive) || null }, expected, clock().toISOString(), audit);
       if (operation.reason) return { ...operation, result: 'denied' };
 
       const { team, resources } = operation;
@@ -47,16 +47,18 @@ export function createTeamDeletion(database, config) {
           store.mark(team.id, kind, clock().toISOString());
           removed++;
         });
-        store.finalize(team.id);
-        return { ...operation, result: 'success', removed, remaining: 0 };
+        const result = { ...operation, result: 'success', removed, remaining: 0 };
+        store.finalize(team.id, result, audit);
+        return result;
       } catch (error) {
         // Se o processo cair antes desta atualização, a reserva permanece em running.
-        try { store.review(team.id); }
-        catch { logger.error('Falha ao encaminhar a reserva de exclusão para revisão.'); }
-        return {
+        const failure = {
           ...operation, result: 'failure', reason: error instanceof DeletionSafetyError ? error.message : 'deletion_failed',
           removed, remaining: resources.length - removed,
         };
+        try { store.review(team.id, failure, audit); }
+        catch { logger.error('Falha ao encaminhar a reserva de exclusão para revisão.'); }
+        return failure;
       }
     },
   };

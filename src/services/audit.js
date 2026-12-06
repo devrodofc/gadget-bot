@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { ChannelType, OverwriteType, PermissionFlagsBits, Routes } from 'discord.js';
+import { ChannelType, Routes } from 'discord.js';
 import { commandEntries } from '../commands/command-paths.js';
 import { isSnowflake } from '../config/env.js';
 import { creationMessages, normalizeTeamName, recruitmentLabels, teamChannels } from '../modules/teams/creation-rules.js';
@@ -11,6 +11,7 @@ import { deletionMessages } from '../modules/teams/deletion-rules.js';
 import { cooldownLabels } from '../modules/teams/cooldowns.js';
 import { isTeamId, participationMessages } from '../modules/teams/participation.js';
 import { auditLogMessage } from '../templates/audit-log.js';
+import { channelPrivacyIssue, everyonePrivacyIssue } from './channel-privacy.js';
 import { logger } from './logger.js';
 
 const summaries = {
@@ -50,10 +51,15 @@ function participationMetadata({ action, origin, result, metadata }) {
   }
 }
 
-export function createAuditService(database, { rest, guildId, logChannelId, commands, adminUserIds = [] }) {
-  const admins = [...new Set(adminUserIds.filter(isSnowflake))].slice(0, 100);
+export function createAuditService(database, { rest, guildId, logChannelId, commands, adminUserIds = [], botUserId, everyonePermissions }) {
+  const authorized = [...new Set(adminUserIds.filter(isSnowflake))];
+  const admins = authorized.slice(0, 100);
   const commandNames = new Set(commands.flatMap((command) => commandEntries(command).map(({ path }) => path)));
   const actions = new Map([
+    ['operation.intent', ({ origin, result, metadata }) => {
+      if (['slash_command', 'modal', 'button'].includes(origin) && result === 'info' &&
+          typeof metadata?.kind === 'string' && /^[a-z_.]{3,40}$/.test(metadata.kind)) return { kind: metadata.kind };
+    }],
     ...['join', 'leave', 'reset', 'leadership', 'denied', 'failure', 'cancelled', 'recovered'].map((action) =>
       [`team.admin.${action}`, ({ origin, metadata }) => {
         if (!['button', 'slash_command'].includes(origin) || !metadata) return;
@@ -125,7 +131,7 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
       if (event.result === 'info' && command === 'admin painel publicar' && ['published', 'updated'].includes(outcome)) {
         return { command, outcome };
       }
-      return { command };
+      return { command, ...(command === 'admin painel publicar' && event.metadata?.uncertain === true ? { uncertain: true } : {}) };
     }],
     ['team_panel.button', (event) => {
       const buttonId = event.metadata?.buttonId;
@@ -156,48 +162,72 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
   const insert = database.prepare(`
     INSERT INTO audit_logs (
       id, occurred_at, guild_id, interaction_id, actor_user_id, channel_id, target_user_id,
-      team_id, action, origin, result, reason, metadata
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      team_id, action, origin, result, reason, metadata, operation_id, publication_pending
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (guild_id, interaction_id, action) DO NOTHING
+  `);
+
+  const insertIntent = database.prepare(`
+    INSERT INTO audit_operation_intents
+      (guild_id, interaction_id, operation_id, kind, actor_user_id, channel_id, target_user_id, team_id, started_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   if (!logChannelId) {
     logger.warn('Canal de auditoria não configurado. Os registros serão gravados somente no SQLite.');
   }
 
-  return async function recordAudit(event) {
+  const claim = database.prepare(`
+    UPDATE audit_logs SET publication_pending = 0
+    WHERE guild_id = ? AND interaction_id = ? AND action = ? AND result = ? AND publication_pending = 1
+    RETURNING id, occurred_at AS occurredAt, guild_id AS guildId, interaction_id AS interactionId,
+      actor_user_id AS actorUserId, channel_id AS channelId, target_user_id AS targetUserId, team_id AS teamId,
+      action, origin, result, reason, metadata
+  `);
+
+  function project(event) {
+    const { interactionId, actorUserId = null, channelId = null, targetUserId = null, teamId = null,
+      action, origin, result, operationId = null } = event;
+    const metadata = actions.get(action)?.(event);
+    if (event.guildId !== guildId || !isSnowflake(guildId) || !isSnowflake(interactionId) ||
+        (actorUserId !== null && !isSnowflake(actorUserId)) || (channelId !== null && !isSnowflake(channelId)) ||
+        (targetUserId !== null && !isSnowflake(targetUserId)) ||
+        (teamId !== null && !(typeof teamId === 'string' && uuidPattern.test(teamId))) ||
+        (operationId !== null && !(typeof operationId === 'string' && /^[A-Za-z0-9_-]{17,64}$/.test(operationId))) ||
+        typeof result !== 'string' || !Object.hasOwn(summaries, result) || !metadata) {
+      throw new Error('Evento de auditoria inválido.');
+    }
+    return { interactionId, actorUserId, channelId, targetUserId, teamId, action, origin, result, operationId, metadata };
+  }
+
+  function persist(projected, publish = true) {
+    const { interactionId, actorUserId, channelId, targetUserId, teamId, action, origin, result, operationId, metadata } = projected;
+    if (action === 'operation.intent') {
+      if (!database.isTransaction || !operationId) throw new Error('Intenção exige uma reserva transacional.');
+      return insertIntent.run(guildId, interactionId, operationId, metadata.kind,
+        actorUserId, channelId, targetUserId, teamId, new Date().toISOString()).changes;
+    }
+    const reason = metadata.reason ?? (action === 'team_panel.button' && result === 'denied' ? 'inactive_panel' : reasons[result]);
+    const { changes } = insert.run(randomBytes(16).toString('base64url'), new Date().toISOString(), guildId,
+      interactionId, actorUserId, channelId, targetUserId, teamId, action, origin, result, reason,
+      JSON.stringify(metadata), operationId, publish ? 1 : 0);
+    if (changes === 0 && database.isTransaction) throw new Error('Evento de auditoria já registrado.');
+    return changes;
+  }
+
+  async function recordAudit(event) {
     let record;
     try {
-      const {
-        interactionId, actorUserId = null, channelId = null, targetUserId = null,
-        teamId = null, action, origin, result,
-      } = event;
-      // Cada ação projeta somente os metadados permitidos para ela.
-      const metadata = actions.get(action)?.(event);
-      if (event.guildId !== guildId || !isSnowflake(guildId) ||
-          !isSnowflake(interactionId) ||
-          (actorUserId !== null && !isSnowflake(actorUserId)) ||
-          (channelId !== null && !isSnowflake(channelId)) ||
-          (targetUserId !== null && !isSnowflake(targetUserId)) ||
-          (teamId !== null && !(typeof teamId === 'string' && uuidPattern.test(teamId))) ||
-          typeof result !== 'string' || !Object.hasOwn(summaries, result) || !metadata) {
-        logger.warn('Evento de auditoria descartado por dados inválidos.');
-        return;
+      if (database.isTransaction) throw new Error('Publicação exige uma transação concluída.');
+      const projected = project(event);
+      const claimEvent = () => claim.get(guildId, projected.interactionId, projected.action, projected.result);
+      record = claimEvent();
+      if (!record) {
+        if (!persist(projected)) return;
+        record = claimEvent();
       }
-
-      record = {
-        id: randomBytes(16).toString('base64url'),
-        occurredAt: new Date().toISOString(),
-        guildId, interactionId, actorUserId, channelId, targetUserId, teamId, action, origin, result,
-        reason: metadata.reason ?? (action === 'team_panel.button' && result === 'denied' ? 'inactive_panel' : reasons[result]),
-        metadata,
-      };
-      const { changes } = insert.run(
-        record.id, record.occurredAt, record.guildId, record.interactionId, record.actorUserId,
-        record.channelId, record.targetUserId, record.teamId, record.action, record.origin, record.result,
-        record.reason, JSON.stringify(record.metadata),
-      );
-      if (changes === 0) return;
+      if (!record) return;
+      record.metadata = JSON.parse(record.metadata);
     } catch {
       logger.error('Falha ao gravar o evento de auditoria no SQLite.');
       return;
@@ -216,14 +246,24 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
 
       // O envio passa pela validação das permissões efetivas na API do Discord.
       const notifyAdmins = ['team.manage.expel', 'team.manage.rename'].includes(record.action) && record.result === 'success';
-      if (notifyAdmins && !channel.permission_overwrites?.some(({ id, type, deny }) => id === guildId && type === OverwriteType.Role &&
-          (BigInt(deny) & PermissionFlagsBits.ViewChannel) !== 0n)) {
-        logger.warn('Canal privado de auditoria não confirmado. Ação registrada somente no SQLite.');
+      const issue = (everyonePermissions && everyonePrivacyIssue(await everyonePermissions(signal))) ??
+        channelPrivacyIssue(channel, guildId, [...authorized, botUserId?.()].filter(isSnowflake));
+      if (issue) {
+        logger.warn(`Canal privado de auditoria não confirmado (${issue}). Ação registrada somente no SQLite.`);
         return;
       }
       await rest.post(Routes.channelMessages(logChannelId), { body: auditLogMessage(record, notifyAdmins ? admins : []), signal });
     } catch {
       logger.warn('Canal de auditoria indisponível ou sem permissão de envio. Registro preservado no SQLite.');
     }
+  }
+  recordAudit.persist = (event, publish) => {
+    if (!database.isTransaction) throw new Error('Persistência de mutação exige transação SQLite.');
+    return persist(project(event), publish);
   };
+  recordAudit.local = (event) => {
+    try { persist(project(event), false); }
+    catch { logger.error('Falha ao gravar o evento de auditoria no SQLite.'); }
+  };
+  return recordAudit;
 }

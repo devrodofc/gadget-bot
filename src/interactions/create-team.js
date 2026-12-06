@@ -1,5 +1,6 @@
 import { MessageFlags } from 'discord.js';
 import { creationMessages } from '../modules/teams/creation-rules.js';
+import { auditSource, mutationAudit } from '../services/mutation-audit.js';
 import { logger } from '../services/logger.js';
 import { teamCreatedMessage } from '../templates/team-creation.js';
 
@@ -15,6 +16,12 @@ function readForm(fields) {
 
 export async function handleTeamCreation(interaction, { teamPanel, teamCreation }, recordAudit) {
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const source = auditSource(interaction, 'modal');
+  const event = ({ result, reason, team, teamId, stage, uncertain, cleanupFailed }) => ({
+    ...source, action: 'team.create', teamId: team?.id ?? teamId, result,
+    metadata: team ? { name: team.name, recruitment: team.recruitment } : { reason, stage, uncertain, cleanupFailed },
+  });
+  const audit = mutationAudit(recordAudit, source, 'team.create', event);
   let operation;
   try {
     if (!interaction.isFromMessage() || !teamPanel?.isActive(interaction)) {
@@ -26,26 +33,16 @@ export async function handleTeamCreation(interaction, { teamPanel, teamCreation 
       } catch {
         operation = { result: 'denied', reason: 'invalid_form' };
       }
-      if (draft) operation = await teamCreation.create(interaction.guildId, interaction.user?.id, draft);
+      if (draft) operation = await teamCreation.create(interaction.guildId, interaction.user?.id, draft, audit);
     }
   } catch {
     operation = { result: 'failure', reason: 'execution_failed' };
   }
 
-  const { result, reason, team, teamId, stage, uncertain, cleanupFailed } = operation;
+  const { result, reason, team } = operation;
   if (result === 'failure') logger.error('Falha na criação de uma equipe. Consulte a auditoria e o estado da criação no SQLite.');
   try {
-    await recordAudit?.({
-      guildId: interaction.guildId,
-      interactionId: interaction.id,
-      actorUserId: interaction.user?.id,
-      channelId: interaction.channelId,
-      action: 'team.create',
-      origin: 'modal',
-      teamId: team?.id ?? teamId,
-      result,
-      metadata: team ? { name: team.name, recruitment: team.recruitment } : { reason, stage, uncertain, cleanupFailed },
-    });
+    await recordAudit?.(event(operation));
   } catch {
     logger.error('Falha ao registrar a auditoria de criação da equipe.');
   }

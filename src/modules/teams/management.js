@@ -2,7 +2,7 @@ import { Routes } from 'discord.js';
 import { isSnowflake } from '../../config/env.js';
 import { eligibleRecruitmentRoles, validateDraft } from './creation-rules.js';
 
-import { createTeamRename, renameMessages } from './rename.js';
+import { createTeamRename, renameAuditEvent, renameMessages } from './rename.js';
 
 export const managementPrefix = 'teams:manage:';
 export const managementMessages = {
@@ -65,10 +65,11 @@ export function createTeamManagement(db, config) {
     for (const id of draft.roleIds) addRole.run(team.id, id);
   }
 
-  function finalize(team, draft) {
+  function finalize(team, draft, result, audit) {
     tx(() => {
       save(team, draft);
       rename.complete(team.id);
+      audit?.persist(result, result.source.interactionId);
     });
   }
 
@@ -82,7 +83,7 @@ export function createTeamManagement(db, config) {
       if (!latest) return { reason: 'leadership_changed' };
       return { team: latest, roles, selected: findRoles.all(team.id).map(({ role_id }) => role_id) };
     },
-    async edit(server, actor, expected, input, source) {
+    async edit(server, actor, expected, input, source, audit) {
       if (!current(server, actor, expected)) return { reason: 'leadership_changed' };
       const { draft, reason } = validateDraft(input);
       if (reason) return { reason };
@@ -99,19 +100,25 @@ export function createTeamManagement(db, config) {
         if (renamed) {
           if (rename.conflict(team, draft.normalizedName)) return { reason: 'duplicate_name' };
           if (!rename.reserve(team, draft, source)) return { reason: 'execution_failed' };
+          audit?.intent(source.interactionId, team.id);
           return { team: { ...team, state: 'needs_review' }, renamed };
         }
         save(team, draft);
-        return { team, recruitment: draft.recruitment };
+        const result = { team, recruitment: draft.recruitment };
+        audit?.persist(result, source?.interactionId);
+        return result;
       });
-      return operation.renamed ? rename.apply(operation.team, finalize) : operation;
+      return operation.renamed ? rename.apply(operation.team,
+        (team, draft, result) => finalize(team, draft, result, audit), audit) : operation;
     },
-    async recoverRename(teamId) {
+    async recoverRename(teamId, recordAudit) {
       const team = tx(() => rename.claim(teamId));
       if (!team) return { reason: 'rename_unavailable' };
-      return { ...await rename.apply(team, finalize), recovered: true };
+      return rename.apply(team, (original, draft, result) => finalize(original, draft, result, recordAudit?.persist && {
+        persist: (outcome, operationId) => recordAudit.persist({ ...renameAuditEvent(guildId, outcome), operationId }),
+      }), undefined, true);
     },
-    transfer(server, actor, target, expected, joinedAt) {
+    transfer(server, actor, target, expected, joinedAt, audit) {
       return tx(() => {
         const result = targetFor(server, actor, target, expected);
         if (result.reason) return result;
@@ -121,6 +128,7 @@ export function createTeamManagement(db, config) {
         const now = new Date().toISOString();
         transfer.run(target, now, team.id);
         cancel.run(now, guildId, team.id, actor);
+        audit?.persist({ team });
         return { team };
       });
     },
