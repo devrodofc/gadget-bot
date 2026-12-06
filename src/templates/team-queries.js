@@ -4,6 +4,7 @@ import { teamChannels } from '../modules/teams/creation-rules.js';
 import { cooldownLabels } from '../modules/teams/cooldowns.js';
 import { isTeamId, participationMessages, participationPrefix } from '../modules/teams/participation.js';
 import { formatTimestamp } from './brasilia-time.js';
+import { recoveryPrefix } from '../modules/teams/leadership-recovery.js';
 import { deletionPrefix } from '../modules/teams/deletion-rules.js';
 
 export const teamPagePrefix = 'teams:browse:page:';
@@ -63,7 +64,7 @@ function details(team, occupied, directory = false) {
   ].filter(Boolean);
 }
 
-export function myTeamMessage(team, userId) {
+export function myTeamMessage(team, userId, recoveryVersion) {
   if (team.state !== 'active') {
     const box = container('# 👥 Minha equipe');
     const status = team.state === 'none'
@@ -75,7 +76,13 @@ export function myTeamMessage(team, userId) {
   }
 
   const box = container(`# 👥 ${safeText(team.name, 50)}`);
-  if (team.leadership_review_at) section(box, 'A liderança está em revisão. A equipe aguarda decisão da administração.');
+  if (team.leadership_review_at) {
+    const notice = team.leadership_returned_at || Number.isSafeInteger(recoveryVersion) ? 'Retorno do líder confirmado. A recuperação do acesso está pendente.'
+      : team.leadership_abandoned ? 'A liderança está em revisão após a saída do líder único.'
+        : team.leadership_review_until ? `A liderança está em revisão. **Prazo para retorno:** ${formatTimestamp(team.leadership_review_until)}.`
+          : 'A liderança está em revisão. A equipe aguarda decisão da administração.';
+    section(box, notice);
+  }
   const leader = isSnowflake(team.leader_id) ? userMention(team.leader_id) : 'Indisponível';
   box.addTextDisplayComponents((text) => text.setContent([
     `**${team.leadership_review_at ? 'Líder registrado' : 'Líder'}:** ${leader}`, ...details(team, team.memberIds.length),
@@ -85,6 +92,11 @@ export function myTeamMessage(team, userId) {
   section(box, `## Integrantes\n${members.slice(0, 50).join('\n')}${members.length > 50 ? '\n-# Lista limitada a 50 integrantes.' : ''}`);
   const links = channelLinks(team.channels);
   section(box, `## Canais da equipe\n${links.join('\n') || 'Nenhum canal disponível.'}`);
+  if (userId === team.leader_id && Number.isSafeInteger(recoveryVersion)) {
+    box.addActionRowComponents(new ActionRowBuilder().addComponents(
+      action('🔄 Atualizar acesso', `${recoveryPrefix}${userId}:${team.id}:${recoveryVersion}`, ButtonStyle.Secondary),
+    ));
+  }
   if (userId === team.leader_id && !team.leadership_review_at) {
     if (isSnowflake(userId) && isTeamId(team.id) && team.memberIds.length === 1) {
       box.addActionRowComponents(new ActionRowBuilder().addComponents(

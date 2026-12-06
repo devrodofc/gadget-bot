@@ -85,12 +85,14 @@ export function auditLogMessage(record, administrators = []) {
     [invitation ? 'Convidado' : expelled || intervention ? 'Integrante' : record.action === 'team.manage.transfer' ? 'Novo líder' : 'Usuário afetado',
       record.targetUserId && (invitation || managementTitle || intervention || automatic ? userMention(record.targetUserId) : record.targetUserId)],
     ['Equipe', (created || participated || invitation || managementTitle || deletion || intervention || automatic) && name],
-    ['Novo líder', intervention && record.metadata.successor && userMention(record.metadata.successor)],
+    ['Novo líder', (intervention || automatic) && record.metadata.successor && userMention(record.metadata.successor)],
     ['Canal', intervention && record.channelId && channelMention(record.channelId)],
     ['Ocupação', (intervention || automatic) && occupied !== undefined && capacity && `${occupied}/${capacity}`],
-    ['Liderança', record.metadata.leadership === 'review' ? 'Aguarda revisão administrativa' :
+    ['Liderança', record.metadata.leadership === 'review' ? 'Em revisão' :
       record.metadata.leadership === 'registered' ? 'Líder registrado' :
-        record.metadata.leadership === 'resolved' && 'Revisão administrativa resolvida'],
+        record.metadata.leadership === 'resolved' && 'Revisão encerrada'],
+    ['Prazo para retorno', automatic && record.metadata.reviewUntil && formatTimestamp(record.metadata.reviewUntil)],
+    ['Recuperação', automatic && record.metadata.source && (record.metadata.source === 'button' ? 'Atualizar acesso' : 'Automática')],
     ['Término', automatic && record.metadata.cooldownEnd && formatTimestamp(record.metadata.cooldownEnd)],
     ['Motivo', intervention && record.metadata.motive && safeText(record.metadata.motive, 500)],
     ['Cooldown', intervention && record.result === 'success' && record.metadata.kind === 'leave' && '24 horas'],
@@ -102,7 +104,7 @@ export function auditLogMessage(record, administrators = []) {
     ['Canal', deletion && record.channelId && channelMention(record.channelId)],
     ['Exclusão', deletion && (record.metadata.mode === 'admin' ? 'Administrativa' : record.metadata.mode === 'leader' && 'Pelo líder')],
     ['Recuperação', deletion && record.metadata.recovery && 'Retomada administrativa'],
-    ['Recursos', deletion && record.result === 'failure' && record.metadata.remaining !== undefined &&
+    ['Recursos', (deletion || automatic) && record.result === 'failure' && record.metadata.remaining !== undefined &&
       `${record.metadata.removed} confirmados · ${record.metadata.remaining} pendentes`],
     ['Recrutamento', (created || record.action === 'team.manage.edit') && recruitmentLabels[record.metadata.recruitment]],
     ['Recuperação', renamed && record.metadata.recovered && 'Retomada administrativa'],

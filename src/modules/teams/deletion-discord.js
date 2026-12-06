@@ -45,7 +45,7 @@ export function createDeletionDiscord({ writer, guildId, botUserId, gatewayChann
     }
   }
 
-  return async function removeResources({ team, resources }, mark) {
+  return async function removeResources({ team, resources }, mark, guard) {
     const botId = botUserId();
     if (!isSnowflake(botId) || botId === team.role_id || recruitmentRoleIds.includes(team.role_id)) {
       throw new DeletionSafetyError('deletion_resources');
@@ -118,6 +118,7 @@ export function createDeletionDiscord({ writer, guildId, botUserId, gatewayChann
       const channel = await getChannel(row.resource_id);
       checkChannel(channel, row, roleExists);
       checkInventory(gatewayChannels(), team.category_id, knownIds);
+      if (guard) await guard();
       if (channel) await remove(Routes.channel(row.resource_id), unknownChannel, team.id);
       mark(row.kind);
     }
@@ -127,11 +128,13 @@ export function createDeletionDiscord({ writer, guildId, botUserId, gatewayChann
       const category = await getChannel(team.category_id);
       checkChannel(category, categoryRow, remainingRole);
       checkInventory(gatewayChannels(), team.category_id, knownIds);
+      if (guard) await guard();
       if (category) await remove(Routes.channel(team.category_id), unknownChannel, team.id);
       mark('category');
     }
     if (!roleRow.removed_at) {
       const [roles, member] = await Promise.all([roleList(), botMember()]);
+      if (guard) await guard();
       if (checkRole(roles, member)) await remove(Routes.guildRole(guildId, team.role_id), unknownRole, team.id);
       mark('role');
     }

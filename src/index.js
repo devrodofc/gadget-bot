@@ -16,6 +16,7 @@ import { createTeamManagement } from './modules/teams/management.js';
 import { createManagementHandler } from './interactions/team-management.js';
 import { createTeamDeletion } from './modules/teams/deletion.js';
 import { createDeletionHandler } from './interactions/team-deletion.js';
+import { recoveryPrefix } from './modules/teams/leadership-recovery.js';
 import { createMemberReconciliation } from './modules/teams/reconciliation.js';
 import { createAuditService } from './services/audit.js';
 import { logger } from './services/logger.js';
@@ -29,6 +30,7 @@ const client = new Client({
 });
 const pending = new Set();
 let stopping = false;
+let reconciliationTimer;
 
 const database = initializeDatabase();
 if (database) await start();
@@ -45,6 +47,7 @@ function initializeDatabase() {
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  clearInterval(reconciliationTimer);
   await Promise.allSettled(pending);
 
   try {
@@ -84,13 +87,21 @@ async function start() {
     });
     const teamQueries = createTeamQueries(database, { rest: client.rest, guildId });
     const checkTeamPrivacy = createTeamChannelPrivacy(database, {
-      rest: client.rest, guildId, botUserId: () => client.user?.id, everyonePermissions,
+      rest: client.rest, guildId, botUserId: () => client.user?.id, everyonePermissions, gatewayChannels,
     });
     const available = () => {
       const guild = client.guilds.cache.get(guildId);
       return !stopping && client.isReady() && guild?.available && guild.shard?.status === Status.Ready;
     };
-    const reconciliation = createMemberReconciliation(database, { guildId, rest: client.rest, recordAudit, checkTeamPrivacy, available });
+    const deletion = createTeamDeletion(database, {
+      guildId, writer: publisher, adminUserIds, recruitmentRoleIds, botUserId: () => client.user?.id,
+      protectedChannelIds: [teamPanelChannelId, logChannelId],
+      gatewayChannels,
+    });
+    const reconciliation = createMemberReconciliation(database, {
+      guildId, rest: client.rest, writer: publisher, recordAudit, checkTeamPrivacy, available, deletion,
+      botUserId: () => client.user?.id, recruitmentRoleIds,
+    });
     let reconciling = false;
     let scanRequested = false;
     let drainRequested = false;
@@ -108,6 +119,7 @@ async function start() {
             await reconciliation.scan();
           }
           reconciliation.drain();
+          await reconciliation.leadership.processReviews();
           await reconciliation.publish();
         }
       })().catch(() => logger.error('Falha operacional na reconciliação de integrantes.'))
@@ -128,11 +140,6 @@ async function start() {
       protectedChannelIds: [logChannelId, teamPanelChannelId],
     });
     const teamManagement = createManagementHandler({ management, participation, recordAudit });
-    const deletion = createTeamDeletion(database, {
-      guildId, writer: publisher, adminUserIds, recruitmentRoleIds, botUserId: () => client.user?.id,
-      protectedChannelIds: [teamPanelChannelId, logChannelId],
-      gatewayChannels,
-    });
     const teamDeletion = createDeletionHandler({ deletion, recordAudit });
     const handleParticipation = createParticipationHandler({ participation, teamQueries, recordAudit });
     logger.info('Banco SQLite inicializado. Conectando ao Discord.');
@@ -148,10 +155,21 @@ async function start() {
         if (guild.id === guildId) scheduleReconciliation(true);
       });
     }
+    reconciliationTimer = setInterval(() => scheduleReconciliation(), 30_000);
+    client.on(Events.GuildMemberAdd, (member) => {
+      if (stopping || member.guild.id !== guildId || member.user.bot) return;
+      try {
+        reconciliation.leadership.confirmReturn(member.guild.id, member.id, member.joinedTimestamp);
+        scheduleReconciliation();
+      } catch {
+        logger.error('Falha ao registrar retorno de líder. Solicitando verificação do servidor.');
+        scheduleReconciliation(true);
+      }
+    });
     client.on(Events.GuildMemberRemove, (member) => {
       if (stopping || member.guild.id !== guildId || member.id === client.user?.id) return;
       try {
-        reconciliation.memberRemoved(member.guild.id, member.id);
+        reconciliation.memberRemoved(member.guild.id, member.id, member.joinedTimestamp);
         scheduleReconciliation();
       } catch {
         logger.error('Falha ao registrar saída de integrante. Solicitando verificação do servidor.');
@@ -169,12 +187,13 @@ async function start() {
     client.on(Events.InteractionCreate, (interaction) => {
       if (stopping) return;
       const task = handleInteraction(interaction, guildId, commands, recordAudit, {
-        adminUserIds, teamPanel, teamCreation, teamQueries, handleParticipation, participation, teamInvites, inviteWriter: publisher, teamManagement, teamDeletion, teamInterventions,
+        adminUserIds, teamPanel, teamCreation, teamQueries, handleParticipation, participation, teamInvites, inviteWriter: publisher, teamManagement, teamDeletion, teamInterventions, leadership: reconciliation.leadership,
       })
         .catch(() => logger.error('Falha operacional ao tratar uma interação.'))
         .finally(() => {
           pending.delete(task);
-          if (!stopping && interaction.guildId === guildId && reconciliation.hasDeferred()) scheduleReconciliation();
+          if (!stopping && interaction.guildId === guildId &&
+              (reconciliation.hasDeferred() || interaction.customId?.startsWith(recoveryPrefix))) scheduleReconciliation();
         });
       pending.add(task);
     });

@@ -1,4 +1,5 @@
 import { isSnowflake } from '../../config/env.js';
+import { immediateTransaction } from '../../database/transaction.js';
 import { teamChannels } from './creation-rules.js';
 
 export function createDeletionStore(database, guildId) {
@@ -6,6 +7,8 @@ export function createDeletionStore(database, guildId) {
   const byLeader = database.prepare('SELECT * FROM teams WHERE guild_id = ? AND leader_id = ?');
   const pending = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND team_id = ?');
   const members = database.prepare('SELECT COUNT(*) AS total FROM team_members WHERE guild_id = ? AND team_id = ?');
+  const leaderBinding = database.prepare('SELECT 1 FROM team_members WHERE guild_id = ? AND team_id = ? AND user_id = ?');
+  const recoveringLeader = database.prepare('SELECT 1 FROM team_leadership_recoveries WHERE team_id = ?');
   const channels = database.prepare('SELECT purpose, channel_id FROM team_channels WHERE team_id = ?');
   const reservation = database.prepare('SELECT * FROM team_deletions WHERE team_id = ? AND guild_id = ?');
   const savedResources = database.prepare('SELECT kind, resource_id, removed_at FROM team_deletion_resources WHERE team_id = ?');
@@ -26,8 +29,8 @@ export function createDeletionStore(database, guildId) {
     ORDER BY t.normalized_name, t.id LIMIT 25
   `);
   const create = database.prepare(`
-    INSERT INTO team_deletions (team_id, guild_id, actor_id, mode, motive, state, started_at)
-    VALUES (?, ?, ?, ?, ?, 'running', ?)
+    INSERT INTO team_deletions (team_id, guild_id, actor_id, mode, motive, state, started_at, automatic)
+    VALUES (?, ?, ?, ?, ?, 'running', ?, ?)
   `);
   const addResource = database.prepare('INSERT INTO team_deletion_resources (team_id, kind, resource_id) VALUES (?, ?, ?)');
   const freeze = database.prepare("UPDATE teams SET state = 'needs_review', updated_at = ? WHERE guild_id = ? AND id = ?");
@@ -37,30 +40,22 @@ export function createDeletionStore(database, guildId) {
   const clear = database.prepare('DELETE FROM team_deletions WHERE team_id = ?');
   const remove = database.prepare('DELETE FROM teams WHERE guild_id = ? AND id = ?');
 
-  function transaction(run) {
-    database.exec('BEGIN IMMEDIATE');
-    try {
-      const value = run();
-      database.exec('COMMIT');
-      return value;
-    } catch (error) {
-      if (database.isTransaction) database.exec('ROLLBACK');
-      throw error;
-    }
-  }
+  const transaction = (run) => immediateTransaction(database, run);
 
   function snapshot({ actor, mode, target }) {
     const team = target ? byId.get(guildId, target) : byLeader.get(guildId, actor);
     if (!team) return { reason: 'deletion_missing' };
     if (mode === 'leader' && team.leadership_review_at) return { team, reason: 'deletion_review' };
-    if (mode === 'leader' && team.leader_id !== actor) return { reason: 'deletion_denied' };
+    if (mode !== 'admin' && team.leader_id !== actor) return { reason: 'deletion_denied' };
     const prior = reservation.get(team.id, guildId);
     if (prior?.state === 'running') return { team, reason: 'deletion_busy' };
     if (prior && mode !== 'admin') return { team, reason: 'deletion_review' };
     if (team.state !== (prior ? 'needs_review' : 'active')) return { team, reason: 'deletion_missing' };
     const occupied = members.get(guildId, team.id).total;
-    if (mode === 'leader' && occupied !== 1) return { team, reason: 'deletion_members' };
-    if (pending.get(guildId, team.id)) return { team, reason: 'deletion_participation' };
+    if (mode === 'automatic' && (!team.leadership_abandoned || !team.leadership_review_until || team.leadership_returned_at ||
+        !leaderBinding.get(guildId, team.id, actor))) return { team, reason: 'deletion_stale' };
+    if (mode !== 'admin' && occupied !== 1) return { team, reason: 'deletion_members' };
+    if (pending.get(guildId, team.id) || recoveringLeader.get(team.id)) return { team, reason: 'deletion_participation' };
 
     const rows = new Map(channels.all(team.id).map(({ purpose, channel_id }) => [purpose, channel_id]));
     const resources = [
@@ -98,7 +93,8 @@ export function createDeletionStore(database, guildId) {
         }
         if (recovery) resume.run(team.id);
         else {
-          create.run(team.id, guildId, request.actor, request.mode, request.motive ?? null, now);
+          const automatic = request.mode === 'automatic';
+          create.run(team.id, guildId, request.actor, automatic ? 'leader' : request.mode, request.motive ?? null, now, Number(automatic));
           for (const { kind, resource_id } of resources) addResource.run(team.id, kind, resource_id);
           freeze.run(now, guildId, team.id);
         }

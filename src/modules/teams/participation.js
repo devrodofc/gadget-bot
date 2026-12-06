@@ -39,8 +39,9 @@ export function createTeamParticipation(database, { writer, guildId, checkTeamPr
   const teamPending = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND team_id = ?');
   const leaderRemoval = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND team_id = ? AND successor_id IS NOT NULL');
   const departure = database.prepare('SELECT 1 FROM team_member_departures WHERE guild_id = ? AND team_id = ? AND user_id = ? AND binding = ?');
+  const recoveringLeader = database.prepare('SELECT 1 FROM team_leadership_recoveries WHERE team_id = ?');
   const transfer = database.prepare(`UPDATE teams SET leader_id = ?, leadership_version = leadership_version + 1,
-    leadership_review_at = NULL, leadership_notice_pending = 0 WHERE guild_id = ? AND id = ?`);
+    leadership_review_at = NULL, leadership_review_until = NULL, leadership_returned_at = NULL, leadership_abandoned = 0, leadership_notice_pending = 0 WHERE guild_id = ? AND id = ?`);
   const cancelLeaderInvites = database.prepare(`UPDATE team_invites SET state = 'CANCELLED', responded_at = ?
     WHERE guild_id = ? AND team_id = ? AND leader_id = ? AND state = 'PENDING'`);
   const adminDetails = database.prepare(`UPDATE team_participation_operations SET admin_motive = ?, successor_id = ?,
@@ -80,6 +81,7 @@ export function createTeamParticipation(database, { writer, guildId, checkTeamPr
       }
       if (member?.team_id !== teamId) return { reason: 'not_member' };
       if (team.leader_id === userId) {
+        if (recoveringLeader.get(teamId)) return { reason: 'participation_pending', team };
         if (!admin) return { reason: 'leader_cannot_leave' };
         if (count.get(guildId, teamId).total === 1) return { reason: 'admin_last_leader', team };
         const next = isSnowflake(admin.successor) && membership.get(guildId, admin.successor);

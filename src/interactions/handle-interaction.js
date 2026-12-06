@@ -6,7 +6,8 @@ import { logger } from '../services/logger.js';
 import { teamFormId } from '../modules/teams/creation-rules.js';
 import { handleTeamCreation } from './create-team.js';
 import { teamDirectoryMessage, teamPagePrefix } from '../templates/team-queries.js';
-import { participationPrefix } from '../modules/teams/participation.js';
+import { recoveryPrefix } from '../modules/teams/leadership-recovery.js';
+import { isTeamId, participationPrefix } from '../modules/teams/participation.js';
 import { isPrivateTeamMessage } from './team-participation.js';
 import { invitePrefix } from '../modules/teams/invites.js';
 import { handleInviteButton, myTeamOrInvites } from './team-invites.js';
@@ -73,6 +74,23 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
   let commandPath;
   let button;
   if (isButton) {
+    if (interaction.customId.startsWith(recoveryPrefix)) {
+      const [owner, teamId, version, extra] = interaction.customId.slice(recoveryPrefix.length).split(':');
+      if (!context.leadership || extra !== undefined || !isPrivateTeamMessage(interaction, owner) ||
+          !isTeamId(teamId) || !/^\d{1,15}$/.test(version ?? '')) {
+        await interaction.reply({ content: 'Esta recuperação de acesso não está disponível para você.', flags: MessageFlags.Ephemeral });
+        return;
+      }
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      const result = await context.leadership.refresh(guildId, owner, teamId, Number(version));
+      const content = {
+        success: 'Acesso à equipe recuperado. Abra Minha equipe para conferir.',
+        denied: 'Esta recuperação de acesso não está mais disponível. Abra Minha equipe para conferir.',
+        failure: 'O bot não conseguiu confirmar o acesso. Tente novamente em Minha equipe ou avise a administração.',
+      }[result];
+      await interaction.editReply({ content, allowedMentions: { parse: [] } });
+      return;
+    }
     if (interaction.customId.startsWith(adminInterventionPrefix)) {
       await context.teamInterventions.respond(interaction);
       return;

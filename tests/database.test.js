@@ -31,6 +31,7 @@ test('inicializa o banco, habilita chaves estrangeiras e reaplica migrações co
     [6, '006_team_invites.sql'],
     [7, '007_team_leadership.sql'], [8, '008_team_deletions.sql'], [9, '009_team_renames.sql'], [10, '010_admin_participation.sql'], [11, '011_transactional_audit.sql'],
     [12, '012_member_reconciliation.sql'],
+    [13, '013_leadership_recovery.sql'],
   ]);
   assert.match(applied[0].applied_at, /Z$/);
   migrate(database);
@@ -113,10 +114,10 @@ test('preserva registros e IDs grandes como TEXT após fechar e reabrir o arquiv
   assert.equal(row.channel_id, channelId);
   assert.equal(row.channel_type, 'text');
   assert.equal(new Date(row.occurred_at).toISOString(), row.occurred_at);
-  assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 12);
+  assert.equal(reopened.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get().count, 13);
 });
 
-test('migra bancos das versões 004 e 007 e preserva vínculos e reservas após a reabertura', (t) => {
+test('migra bancos das versões 004, 007 e 012 e preserva vínculos e reservas após a reabertura', (t) => {
   const base = temporaryDirectory(t);
   const source = new URL('../src/database/migrations/', import.meta.url);
   const guild = '123456789012345678';
@@ -126,7 +127,7 @@ test('migra bancos das versões 004 e 007 e preserva vínculos e reservas após 
   const role = '123456789012345680';
   const now = '2026-12-05T21:00:00.000Z';
 
-  for (const version of [4, 7]) {
+  for (const version of [4, 7, 12]) {
     const directory = join(base, String(version));
     mkdirSync(directory);
     for (const file of readdirSync(source).sort().slice(0, version)) {
@@ -142,6 +143,7 @@ test('migra bancos das versões 004 e 007 e preserva vínculos e reservas após 
         .run(team, guild, leader, role, '123456789012345681', now, now);
       old.prepare('INSERT INTO team_members VALUES (?, ?, ?, ?)').run(team, guild, leader, now);
       old.exec('COMMIT');
+      if (version === 12) old.prepare('UPDATE teams SET leadership_review_at = ?').run(now);
       if (version >= 7) {
         old.prepare(`INSERT INTO team_participation_operations
           (id,guild_id,user_id,team_id,role_id,kind,state,started_at,actor_id)
@@ -149,13 +151,17 @@ test('migra bancos das versões 004 e 007 e preserva vínculos e reservas após 
       }
     }
     using db = openDatabase(path);
-    assert.equal(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version, 12);
+    assert.equal(db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get().version, 13);
     assert.equal(db.prepare('SELECT user_id FROM team_members').get().user_id, leader);
     assert.equal(db.prepare('SELECT management_version FROM teams').get().management_version, 0);
     if (version >= 7) {
       const pending = db.prepare('SELECT user_id, state, admin_motive FROM team_participation_operations').get();
       assert.deepEqual({ ...pending }, { user_id: actor, state: 'needs_review', admin_motive: null });
     }
+    const review = db.prepare('SELECT leadership_review_until, leadership_abandoned, leadership_returned_at FROM teams').get();
+    assert.equal(review.leadership_review_until, version === 12 ? '2026-12-06T21:00:00.000Z' : null);
+    assert.equal(review.leadership_abandoned, 0);
+    assert.equal(review.leadership_returned_at, null);
     assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
     assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
     const ledger = db.prepare('SELECT * FROM schema_migrations ORDER BY version').all();

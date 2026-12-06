@@ -31,7 +31,7 @@ export function createTeamManagement(db, config) {
     management_version = management_version + 1, updated_at = ? WHERE id = ?`);
   const clearRoles = db.prepare('DELETE FROM team_recruitment_roles WHERE team_id = ?');
   const addRole = db.prepare('INSERT INTO team_recruitment_roles (team_id, role_id) VALUES (?, ?)');
-  const transfer = db.prepare('UPDATE teams SET leader_id = ?, leadership_version = leadership_version + 1, updated_at = ? WHERE id = ?');
+  const transfer = db.prepare('UPDATE teams SET leader_id = ?, leadership_returned_at = NULL, leadership_version = leadership_version + 1, updated_at = ? WHERE id = ?');
   const cancel = db.prepare("UPDATE team_invites SET state = 'CANCELLED', responded_at = ? WHERE guild_id = ? AND team_id = ? AND leader_id = ? AND state = 'PENDING'");
 
   function tx(run) {

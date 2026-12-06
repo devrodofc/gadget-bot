@@ -60,12 +60,17 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
   const actions = new Map([
     ...Object.keys(reconciliationTitles).map((action) => [action, ({ origin, result, metadata }) => {
       if (origin !== 'automatic' || result !== (action === 'team.reconcile.failure' ? 'failure' : 'success') || !metadata) return;
-      const { name, occupied, capacity, leadership, reason, cooldownEnd } = metadata;
+      const { name, occupied, capacity, leadership, reason, cooldownEnd, reviewUntil, successor, source, removed, remaining } = metadata;
       if (typeof name !== 'string' || normalizeTeamName(name)?.name !== name ||
           !Number.isSafeInteger(occupied) || occupied < 0 || !Number.isSafeInteger(capacity) || capacity < 1 ||
-          !['registered', 'review'].includes(leadership) || !Object.hasOwn(reconciliationReasons, reason)) return;
+          !['registered', 'review', 'resolved'].includes(leadership) || !Object.hasOwn(reconciliationReasons, reason)) return;
       return { name, occupied, capacity, leadership, reason,
-        ...(action === 'team.reconcile.cooldown' && isAuditTimestamp(cooldownEnd) ? { cooldownEnd } : {}) };
+        ...(['team.reconcile.cooldown', 'team.reconcile.succession'].includes(action) && isAuditTimestamp(cooldownEnd) ? { cooldownEnd } : {}),
+        ...(['team.reconcile.leader', 'team.reconcile.review'].includes(action) && isAuditTimestamp(reviewUntil) ? { reviewUntil } : {}),
+        ...(action === 'team.reconcile.succession' && isSnowflake(successor) ? { successor } : {}),
+        ...(['team.reconcile.recovered', 'team.reconcile.failure'].includes(action) && ['automatic', 'button'].includes(source) ? { source } : {}),
+        ...(['team.reconcile.deleted', 'team.reconcile.failure'].includes(action) && [removed, remaining].every((n) =>
+          Number.isSafeInteger(n) && n >= 0 && n <= teamChannels.length + 2) ? { removed, remaining } : {}) };
     }]),
     ['operation.intent', ({ origin, result, metadata }) => {
       if (['slash_command', 'modal', 'button'].includes(origin) && result === 'info' &&
@@ -274,7 +279,8 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
       }
 
       // O envio passa pela validação das permissões efetivas na API do Discord.
-      const notifyAdmins = ['team.reconcile.review', 'team.reconcile.failure'].includes(record.action) ||
+      const notifyAdmins = ['team.reconcile.review', 'team.reconcile.failure', 'team.reconcile.succession',
+        'team.reconcile.deleted'].includes(record.action) ||
         (record.result === 'success' && ['team.manage.expel', 'team.manage.rename'].includes(record.action));
       const issue = (everyonePermissions && everyonePrivacyIssue(await everyonePermissions(signal))) ??
         channelPrivacyIssue(channel, guildId, [...authorized, botUserId?.()].filter(isSnowflake));

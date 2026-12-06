@@ -24,7 +24,8 @@ node --input-type=module -e '
 Para a equipe em análise, execute as consultas abaixo nessa mesma conexão somente leitura, preparando e executando cada instrução com o ID do servidor e o ID interno verificados.
 
 ```sql
-SELECT id, state, creation_stage, leader_id, role_id, category_id, leadership_review_at
+SELECT id, state, creation_stage, leader_id, role_id, category_id, leadership_review_at,
+       leadership_review_until, leadership_returned_at, leadership_abandoned
   FROM teams WHERE guild_id = ? AND id = ?;
 SELECT user_id, joined_at FROM team_members WHERE guild_id = ? AND team_id = ?;
 SELECT c.purpose, c.channel_id FROM team_channels c JOIN teams t ON t.id = c.team_id
@@ -32,7 +33,9 @@ SELECT c.purpose, c.channel_id FROM team_channels c JOIN teams t ON t.id = c.tea
 SELECT id, user_id, role_id, kind, state, discord_confirmed_at, invite_id, actor_id, removal_reason,
        admin_motive, successor_id
   FROM team_participation_operations WHERE guild_id = ? AND team_id = ?;
-SELECT user_id, binding FROM team_member_departures WHERE guild_id = ? AND team_id = ?;
+SELECT user_id, binding, departed_at, leader_alone FROM team_member_departures WHERE guild_id = ? AND team_id = ?;
+SELECT r.id, r.state FROM team_leadership_recoveries r JOIN teams t ON t.id = r.team_id
+  WHERE t.guild_id = ? AND t.id = ?;
 ```
 
 Os comandos identificados abaixo como **escrita** alteram dados, podem liberar reservas ou executar ações no Discord. Use-os somente no procedimento aplicável e com as precauções acima.
@@ -98,7 +101,7 @@ node --env-file-if-exists=.env scripts/recover-team-rename.js ID_INTERNO_DA_EQUI
 
 ## Exclusão parcial
 
-1. Confirme o ID do servidor e o ID interno da equipe. Consulte a auditoria e o progresso no SQLite. `removed_at` preenchido indica remoção ou ausência confirmada. Valores vazios indicam etapas a verificar. No log do Discord, procure o motivo `GADGET • Exclusão da equipe <ID interno>`. Confira o destino, os tipos e as permissões dos recursos pelo ID.
+1. Confirme o ID do servidor e o ID interno da equipe. Em exclusões automáticas, a coluna `team_deletions.automatic` vale `1`. Consulte a auditoria e o progresso no SQLite. `removed_at` preenchido indica remoção ou ausência confirmada. Valores vazios indicam etapas a verificar. No log do Discord, procure o motivo `GADGET • Exclusão da equipe <ID interno>`. Confira o destino, os tipos e as permissões dos recursos pelo ID.
 2. Revise divergências administrativas antes de retomar. Mova para fora da categoria os canais externos que precisam ser preservados. Corrija permissões ou hierarquia e confirme o destino de qualquer recurso registrado que tenha sido movido. Mantenha a reserva se houver dúvida sobre a identidade de um recurso. A recuperação usa os IDs originais.
 3. Se a reserva estiver em `needs_review`, use `/admin equipe excluir` com um motivo de recuperação, selecione a equipe marcada como **exclusão pendente** e revise a nova confirmação. O bot verifica os recursos novamente e pula as remoções já confirmadas.
 4. Se a reserva permanecer em `running` após uma interrupção, pare todas as instâncias do bot e faça o backup verificado. Após confirmar que nenhuma exclusão continua em execução, altere somente o estado da reserva correspondente para `needs_review` com o comando abaixo. Depois, inicie o bot no servidor de testes e siga o passo 3. Reiniciar o bot por si só conserva a reserva.
@@ -143,11 +146,20 @@ node --env-file-if-exists=.env scripts/recover-team-intervention.js ID_DA_OPERAC
 
 ## Reconciliação de integrantes e liderança ausente
 
-A [migração 012](../src/database/migrations/012_member_reconciliation.sql) registra saídas confirmadas pendentes em `team_member_departures`. A coluna `binding` identifica a data do vínculo ou o ID da reserva de entrada. A revisão de liderança fica em `teams.leadership_review_at`. Consulte os eventos `team.reconcile.*` em `audit_logs`.
+As [migrações 012](../src/database/migrations/012_member_reconciliation.sql) e [013](../src/database/migrations/013_leadership_recovery.sql) guardam saídas pendentes em `team_member_departures`. A coluna `binding` identifica a data do vínculo ou o ID da reserva de entrada. Para o líder, consulte `teams.leadership_review_at`, `leadership_review_until` e `leadership_returned_at`, além dos eventos `team.reconcile.*` na auditoria. A migração 013 calcula o prazo das revisões antigas a partir da data registrada, sem presumir que essas equipes tinham líder único na saída.
 
-1. Confira presença por consulta ao membro específico. HTTP 404 com código Discord `10007` comprova ausência naquele momento. Para um membro presente, compare a data de ingresso no Discord com a do vínculo e confira o cargo. Preserve dados e reservas enquanto houver timeout, falta de acesso ou divergência sem explicação.
-2. Para uma saída confirmada bloqueada por um ingresso, renomeação ou exclusão, identifique a reserva e siga o procedimento correspondente. Se uma atribuição de cargo a alguém que saiu e voltou ficou incerta, verifique o cargo atual e a intenção original antes de reverter ou liberar a reserva. Ao reiniciar, a reconciliação volta a avaliar as saídas registradas.
-3. Para liderança em revisão, resolva pela via administrativa com sucessor válido ou exclusão confirmada se o líder for o único integrante. O retorno ao servidor mantém a revisão. Preserve a referência de liderança até a operação autorizada. [Regras de liderança ausente](equipes.md#reconciliação-e-liderança-ausente)
+1. Confira presença por consulta ao membro específico. HTTP 404 com código Discord `10007` comprova ausência naquele momento. Compare a data do ingresso atual com o vínculo e o prazo. Preserve dados e reservas enquanto houver timeout, falta de acesso ou divergência sem explicação.
+2. Para uma saída bloqueada por reserva de participação, renomeação ou exclusão, siga o procedimento da reserva correspondente. A reconciliação volta a avaliar as saídas gravadas após o reinício.
+3. Se o retorno no prazo está registrado e o acesso continua pendente, compare o cargo e a topologia com o SQLite. Verifique as substituições da categoria e dos quatro canais, o uso do cargo fora da equipe e a hierarquia do bot. Corrija as divergências comprovadas. O líder pode usar **🔄 Atualizar acesso** ou aguardar a nova verificação automática.
+4. Se falta um sucessor elegível ou a ausência ficou inconclusiva, use `/admin equipe remover` com o líder registrado e um sucessor válido, ou avalie `/admin equipe excluir`. Se já existe uma reserva automática de exclusão, siga [Exclusão parcial](#exclusão-parcial). Se o líder voltou após a reserva, revise cada recurso e o progresso antes de decidir sobre a retomada. Quando os IDs registrados impedem até a criação da reserva de exclusão, a equipe permanece em revisão com `leadership_abandoned = 1` e sem prazo. Investigue os registros antes de qualquer exclusão administrativa.
+
+### Recuperação de cargo interrompida
+
+Uma resposta de atribuição incerta pode deixar `team_leadership_recoveries` em `needs_review`. Uma próxima tentativa elegível consulta o cargo antes de escrever. Uma interrupção abrupta pode deixar a reserva em `applying`, protegendo a equipe de transferências e exclusões concorrentes.
+
+1. Pare todas as instâncias e scripts que escrevem no banco e faça backup. Confira no SQLite a reserva e a equipe pelos IDs. No Discord de testes, compare a presença, o ingresso atual, o vínculo e o cargo. Procure o motivo `GADGET • Recuperação da liderança <ID interno>` no log do Discord.
+2. Se a liderança ainda puder ser recuperada e a operação anterior estiver encerrada, marque apenas a reserva conferida como `needs_review`. **Escrita no SQLite.** Identifique a linha por `team_id`, `id` e `state = 'applying'`. Ao reiniciar, o bot revalida o acesso e só volta a solicitar o cargo se ele continuar ausente.
+3. Se a liderança precisar de intervenção administrativa, com o bot ainda parado reconcilie o efeito da escrita no Discord. Depois de confirmar que nenhuma solicitação ainda está em execução e de verificar a situação do cargo, libere exclusivamente a linha de `team_leadership_recoveries` pelos IDs conferidos de equipe e reserva. **Escrita no SQLite.** Preserve os campos de revisão na equipe e siga o procedimento administrativo aplicável.
 
 ## Divergências entre Discord e SQLite
 

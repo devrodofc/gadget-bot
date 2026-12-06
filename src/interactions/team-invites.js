@@ -18,10 +18,14 @@ function event(interaction, action, result, operation = {}, metadata = {}) {
 
 const audit = (interaction, recordAudit, ...args) => recordAudit?.(event(interaction, ...args));
 
-export async function myTeamOrInvites(interaction, { teamQueries, teamInvites }, recordAudit, page = 0) {
+export async function myTeamOrInvites(interaction, { teamQueries, teamInvites, leadership }, recordAudit, page = 0) {
   const userId = interaction.user.id;
   const team = await teamQueries.mine(userId);
-  if (team.state !== 'none' || !teamInvites) return myTeamMessage(team, userId);
+  if (team.state !== 'none' || !teamInvites) {
+    const version = team.leadership_review_at && team.leader_id === userId &&
+      await leadership?.canRefresh(interaction.guildId, userId, team.id);
+    return myTeamMessage(team, userId, version);
+  }
   const journal = mutationAudit(recordAudit, auditSource(interaction, 'button'), 'team.invite.expire',
     ({ expired }) => event(interaction, 'expire', 'info', {}, { count: expired }));
   const list = await teamInvites.list(userId, page, journal);
