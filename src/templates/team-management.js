@@ -1,14 +1,24 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ContainerBuilder, LabelBuilder, MessageFlags, ModalBuilder, StringSelectMenuBuilder, TextInputBuilder, TextInputStyle, userMention } from 'discord.js';
-import { descriptionLimit } from '../modules/teams/creation-rules.js';
+import { descriptionLimit, nameLimits, recruitmentLabels } from '../modules/teams/creation-rules.js';
 import { managementPrefix } from '../modules/teams/management.js';
 import { safeText } from './team-queries.js';
 
 export function editTeamForm(snapshot, nonce) {
+  const name = new TextInputBuilder().setCustomId('name').setStyle(TextInputStyle.Short)
+    .setRequired(true).setMinLength(nameLimits.min).setMaxLength(nameLimits.max).setValue(snapshot.team.name);
+  const recruitment = new StringSelectMenuBuilder().setCustomId('recruitment').setRequired(true)
+    .setMinValues(1).setMaxValues(1).addOptions(Object.entries(recruitmentLabels).map(([value, label]) => ({
+      value, label, default: value === snapshot.team.recruitment,
+    })));
   const description = new TextInputBuilder().setCustomId('description').setStyle(TextInputStyle.Paragraph)
     .setRequired(false).setMaxLength(descriptionLimit);
   if (snapshot.team.description) description.setValue(snapshot.team.description);
   const modal = new ModalBuilder().setCustomId(`${managementPrefix}edit:${nonce}`).setTitle('Editar equipe')
-    .addLabelComponents(new LabelBuilder().setLabel('Descrição').setTextInputComponent(description));
+    .addLabelComponents(
+      new LabelBuilder().setLabel('Nome da equipe').setTextInputComponent(name),
+      new LabelBuilder().setLabel('Descrição').setTextInputComponent(description),
+      new LabelBuilder().setLabel('Recrutamento').setStringSelectMenuComponent(recruitment),
+    );
   if (snapshot.roles.length) {
     modal.addLabelComponents(new LabelBuilder().setLabel('Procurando integrantes').setStringSelectMenuComponent(
       new StringSelectMenuBuilder().setCustomId('roles').setRequired(false).setMinValues(0).setMaxValues(snapshot.roles.length)

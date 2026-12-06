@@ -180,7 +180,8 @@ test('reserva impede exclusão simultânea, busca, ingresso e alterações enqua
     const participation = createTeamParticipation(db, { writer, guildId: guild });
     assert.notEqual((await participation.join(guild, visitor, teamId)).result, 'success');
     const management = createTeamManagement(db, { rest: writer, guildId: guild });
-    assert.ok(management.recruitment(guild, leader, 'closed').reason);
+    assert.ok((await management.edit(guild, leader, preview.team,
+      { name: 'Pixel Forge', recruitment: 'closed', roleIds: [] })).reason);
   } finally { release.resolve(); }
   assert.equal((await operation).result, 'success');
   assert.deepEqual(routes(writer), deletionRoutes);

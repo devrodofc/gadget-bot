@@ -126,8 +126,8 @@ Para a validação conjunta no servidor de testes, execute `npm run deploy:comma
 
 Os comandos de gerenciamento usam a liderança registrada no SQLite e aparecem em **Líderes** no `/help`. A migração `007_team_leadership.sql` versiona a liderança e guarda o responsável e o motivo da restrição nas reservas de remoção. Formulários e confirmações são privados, vinculados à conta e ao canal, expiram em cinco minutos e são de uso único. Uma transferência invalida solicitações de gerenciamento abertas sob a liderança anterior.
 
-- `/equipe recrutamento status:Aberto|Fechado` controla a entrada voluntária. O fechamento aguarda a resolução de entradas voluntárias já reservadas. Integrantes e convites permanecem válidos.
-- `/equipe editar` carrega a descrição e os cargos profissionais ainda elegíveis conforme `DISCORD_TEAM_RECRUITMENT_ROLE_IDS`. Deixe os campos vazios para remover o conteúdo correspondente.
+- `/equipe editar` abre um formulário privado com nome, descrição, recrutamento e cargos profissionais preenchidos. Deixe a descrição ou os cargos vazios para limpá-los. O recrutamento controla a entrada voluntária. O fechamento aguarda as entradas voluntárias já reservadas e preserva integrantes e convites.
+- Alterar o nome renomeia o cargo e a categoria existentes, com a mesma estilização Unicode da criação. Os IDs, vínculos, canais e permissões são preservados. Mudanças nos outros campos são gravadas no SQLite sem chamadas de renomeação ao Discord.
 - `/equipe expulsar membro:@Usuário motivo:Motivo` exige confirmação. Depois de o Discord confirmar a retirada do cargo, o SQLite remove o vínculo e aplica a restrição de 24 horas à entrada voluntária. O motivo fica no histórico de auditoria.
 - `/equipe transferir-lideranca membro:@Usuário` exige confirmação e aguarda as operações de participação pendentes da equipe. Mantém ambos como integrantes, preserva cargo e canais e cancela os convites pendentes emitidos pelo líder anterior.
 
@@ -136,6 +136,28 @@ Os comandos de gerenciamento usam a liderança registrada no SQLite e aparecem e
 Uma expulsão concluída publica um registro no canal privado de auditoria com notificações limitadas aos IDs de `DISCORD_ADMIN_USER_IDS` (até 100 por mensagem). Para essa publicação, o canal precisa negar explicitamente **Ver canal** a `@everyone`. Confirme também que as substituições de permissões para outros cargos e membros restringem a leitura a pessoas autorizadas. Se a privacidade não for confirmada ou o envio falhar, a auditoria local permanece disponível. [Menções permitidas no Discord](https://docs.discord.com/developers/resources/message#allowed-mentions-object)
 
 Uma expulsão incerta mantém a reserva e o vínculo original. Siga a recuperação descrita em **Migração 005 e recuperação** para conferir o cargo real antes de liberar a reserva. Para reverter a tentativa, restaure somente o cargo registrado caso ele tenha sido removido e confirme que o vínculo foi preservado. Consulte `actor_id` e `removal_reason` na reserva para identificar a operação.
+
+### Renomeação, auditoria e recuperação
+
+A migração `009_team_renames.sql` reserva o novo nome e guarda o progresso por recurso. Enquanto houver uma reserva, o nome antigo continua no SQLite e a equipe fica temporariamente indisponível para novas operações. O nome novo e os demais campos passam a valer juntos após a confirmação dos dois recursos.
+
+A auditoria **Equipe renomeada** informa o nome anterior, o novo nome, o responsável e o canal de origem. As notificações são limitadas aos IDs em `DISCORD_ADMIN_USER_IDS` e usam a mesma verificação do canal privado de expulsões. Edições de descrição, cargos procurados e recrutamento geram auditoria sem notificações.
+
+Para recuperar uma renomeação no servidor de testes:
+
+1. Pare todas as instâncias do bot e faça um backup. Consulte a linha em `team_renames` pelo ID do servidor e ID interno da equipe. Compare os IDs, os nomes e as permissões no Discord. Os campos `role_confirmed_at` e `category_confirmed_at` indicam as etapas já confirmadas no SQLite.
+2. Se a reserva permaneceu em `running` após a interrupção, confirme que a operação parou. Altere somente essa linha para `needs_review` usando `UPDATE team_renames SET state = 'needs_review' WHERE guild_id = ? AND team_id = ? AND state = 'running'`, com os dois IDs verificados. Preserve a reserva e os campos de progresso.
+3. Execute o script abaixo com a configuração do servidor de testes. Ele verifica novamente os recursos, pula alterações já aplicadas e conclui somente se os IDs, nomes e permissões corresponderem aos dados esperados. Se encontrar divergências, mantenha a reserva e revise os recursos antes de tentar de novo.
+
+```bash
+node --env-file-if-exists=.env scripts/recover-team-rename.js ID_INTERNO_DA_EQUIPE ID_DO_SERVIDOR_DE_TESTES
+```
+
+### Validar a edição no Discord
+
+1. No servidor de testes, execute `npm run deploy:commands` e `npm start`. Confira que `/equipe editar` aparece no `/help` do líder e que o antigo subcomando `/equipe recrutamento` sumiu do seletor do Discord.
+2. Abra `/equipe editar`, confira os valores preenchidos e altere descrição, recrutamento e funções. Verifique a auditoria sem notificações e confirme que uma conta sem liderança recebe uma recusa.
+3. Renomeie uma equipe descartável. Confira os IDs do cargo e da categoria, a estilização da categoria, o acesso aos canais e o aviso aos administradores autorizados. Tente usar o nome de outra equipe e confirme que os recursos permanecem intactos.
 
 ## Exclusão de equipes
 
@@ -209,7 +231,7 @@ O cargo do bot precisa estar acima dos cargos que ele cria e ter **Gerenciar car
 
 A migração `004_teams.sql` adiciona `teams`, `team_members`, `team_channels` e `team_recruitment_roles`. O SQLite reserva o nome e a associação do líder antes da primeira escrita no Discord. Cada recurso confirmado é gravado pelo ID, e a equipe só fica `active` após atribuir o cargo ao líder. As operações incertas permanecem como `needs_review`. Uma interrupção abrupta pode deixar a etapa em `creating`.
 
-1. Pare todas as instâncias do bot e faça um backup. Consulte a linha de `teams` em `creating` ou `needs_review` e seus IDs em `team_channels`. Se existir uma linha em `team_deletions`, use a recuperação de exclusão acima. A coluna `creation_stage` indica a última etapa registrada antes de uma operação.
+1. Pare todas as instâncias do bot e faça um backup. Consulte a linha de `teams` em `creating` ou `needs_review` e seus IDs em `team_channels`. Se existir uma linha em `team_deletions` ou `team_renames`, use o procedimento de recuperação correspondente. A coluna `creation_stage` indica a última etapa registrada antes de uma operação.
 2. No servidor de testes, procure o motivo `GADGET equipe <ID interno>` no log de auditoria do Discord com uma conta que já tenha acesso. Compare os IDs com o SQLite para localizar também recursos cuja resposta se perdeu. Use a identidade dos recursos, nunca só o nome, para confirmar que foram criados por essa tentativa.
 3. Revise a categoria antes de removê-la. Remova apenas os canais, a categoria e o cargo comprovadamente criados pela tentativa, nessa ordem. Se a categoria contiver canais adicionados por terceiros ou persistir dúvida sobre um recurso, mantenha a reserva e investigue antes de prosseguir.
 4. Somente após confirmar que a tentativa foi revertida, libere a linha da equipe incompleta. Na raiz do projeto, substitua os dois valores pelos IDs verificados e execute com o bot parado. Os vínculos da tentativa são removidos pelo SQLite, e `audit_logs` mantém seu histórico.
@@ -219,7 +241,7 @@ node --input-type=module -e '
   import { DatabaseSync } from "node:sqlite";
   using db = new DatabaseSync("data/gadget.sqlite", { enableForeignKeyConstraints: true });
   const [guildId, teamId] = process.argv.slice(1);
-  const result = db.prepare("DELETE FROM teams WHERE guild_id = ? AND id = ? AND state IN (?, ?) AND NOT EXISTS (SELECT 1 FROM team_deletions WHERE team_id = teams.id)")
+  const result = db.prepare("DELETE FROM teams WHERE guild_id = ? AND id = ? AND state IN (?, ?) AND NOT EXISTS (SELECT 1 FROM team_deletions WHERE team_id = teams.id) AND NOT EXISTS (SELECT 1 FROM team_renames WHERE team_id = teams.id)")
     .run(guildId, teamId, "creating", "needs_review");
   console.log(`Reservas liberadas: ${result.changes}`);
 ' ID_DO_SERVIDOR ID_INTERNO_DA_EQUIPE
@@ -284,8 +306,7 @@ Os testes usam bancos em memória ou arquivos temporários e simulam a API do Di
 | `/help` | Membros | Exibe os comandos disponíveis do bot GADGET em uma resposta privada. |
 | `/admin painel publicar` | Administradores | Publica ou atualiza o painel de equipes no canal configurado. |
 | `/equipe convidar membro:@Usuário` | Líderes | Convida um membro para sua equipe. |
-| `/equipe recrutamento status` | Líderes | Altera o estado do recrutamento para Aberto ou Fechado. |
-| `/equipe editar` | Líderes | Edita as informações e funções procuradas. |
+| `/equipe editar` | Líderes | Edita o nome, a descrição, o recrutamento e as funções procuradas. |
 | `/equipe expulsar membro:@Usuário motivo:Motivo` | Líderes | Remove um integrante da equipe. |
 | `/equipe transferir-lideranca membro:@Usuário` | Líderes | Transfere a liderança para outro integrante. |
 | `/equipe excluir` | Líderes | Exclui sua equipe quando você for o único integrante. |

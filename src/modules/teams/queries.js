@@ -16,6 +16,7 @@ export function createTeamQueries(database, { rest, guildId }) {
   const roles = database.prepare('SELECT role_id FROM team_recruitment_roles WHERE team_id = ? ORDER BY role_id');
   const pending = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND user_id = ?');
   const deletion = database.prepare('SELECT 1 FROM team_deletions WHERE team_id = ?');
+  const renaming = database.prepare('SELECT 1 FROM team_renames WHERE team_id = ?');
   const teamPending = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND team_id = ?');
   const browse = database.prepare(`
     WITH active AS (SELECT id, name, description, recruitment, capacity FROM teams WHERE guild_id = ? AND state = 'active'),
@@ -47,7 +48,10 @@ export function createTeamQueries(database, { rest, guildId }) {
     async mine(userId) {
       const row = membership.get(guildId, userId);
       if (!row) return { state: 'none' };
-      if (row.state !== 'active') return { state: deletion.get(row.id) ? 'deleting' : row.state };
+      if (row.state !== 'active') {
+        if (renaming.get(row.id)) return { state: 'renaming' };
+        return { state: deletion.get(row.id) ? 'deleting' : row.state };
+      }
       const memberIds = members.all(guildId, row.id).map(({ user_id }) => user_id);
       const participationPending = Boolean(pending.get(guildId, userId));
       const [withRecruitment, visibleChannels] = await Promise.all([

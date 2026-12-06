@@ -2,8 +2,11 @@ import { Routes } from 'discord.js';
 import { isSnowflake } from '../../config/env.js';
 import { eligibleRecruitmentRoles, validateDraft } from './creation-rules.js';
 
+import { createTeamRename, renameMessages } from './rename.js';
+
 export const managementPrefix = 'teams:manage:';
 export const managementMessages = {
+  ...renameMessages,
   leadership_changed: 'Somente o líder atual pode realizar esta ação.',
   incompatible_operation: 'Há operações de participação pendentes. Tente novamente após a conclusão.',
   invalid_target: 'Selecione outro integrante da sua equipe.',
@@ -17,13 +20,15 @@ export function cleanMotive(value) {
   return value.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim();
 }
 
-export function createTeamManagement(db, { guildId, rest, recruitmentRoleIds = [] }) {
+export function createTeamManagement(db, config) {
+  const { guildId, rest, recruitmentRoleIds = [] } = config;
+  const rename = createTeamRename(db, config);
   const find = db.prepare("SELECT * FROM teams WHERE guild_id = ? AND leader_id = ? AND state = 'active'");
   const findMember = db.prepare('SELECT joined_at FROM team_members WHERE guild_id = ? AND team_id = ? AND user_id = ?');
   const operations = db.prepare('SELECT kind, invite_id FROM team_participation_operations WHERE guild_id = ? AND team_id = ?');
   const findRoles = db.prepare('SELECT role_id FROM team_recruitment_roles WHERE team_id = ?');
-  const recruitment = db.prepare('UPDATE teams SET recruitment = ?, updated_at = ? WHERE id = ?');
-  const edit = db.prepare('UPDATE teams SET description = ?, updated_at = ? WHERE id = ?');
+  const edit = db.prepare(`UPDATE teams SET name = ?, normalized_name = ?, description = ?, recruitment = ?,
+    management_version = management_version + 1, updated_at = ? WHERE id = ?`);
   const clearRoles = db.prepare('DELETE FROM team_recruitment_roles WHERE team_id = ?');
   const addRole = db.prepare('INSERT INTO team_recruitment_roles (team_id, role_id) VALUES (?, ?)');
   const transfer = db.prepare('UPDATE teams SET leader_id = ?, leadership_version = leadership_version + 1, updated_at = ? WHERE id = ?');
@@ -54,41 +59,57 @@ export function createTeamManagement(db, { guildId, rest, recruitmentRoleIds = [
     ) : [];
   }
 
+  function save(team, draft) {
+    edit.run(draft.name, draft.normalizedName, draft.description, draft.recruitment, new Date().toISOString(), team.id);
+    clearRoles.run(team.id);
+    for (const id of draft.roleIds) addRole.run(team.id, id);
+  }
+
+  function finalize(team, draft) {
+    tx(() => {
+      save(team, draft);
+      rename.complete(team.id);
+    });
+  }
+
   return {
     targetFor,
-    recruitment(server, actor, status) {
-      return tx(() => {
-        const team = current(server, actor);
-        if (!team) return { reason: 'leadership_changed' };
-        if (!['open', 'closed'].includes(status)) return { reason: 'invalid_status' };
-        if (status === 'closed' && operations.all(guildId, team.id).some(({ kind, invite_id }) => kind === 'join' && !invite_id)) {
-          return { reason: 'incompatible_operation' };
-        }
-        recruitment.run(status, new Date().toISOString(), team.id);
-        return { team, recruitment: status };
-      });
-    },
     async editSnapshot(server, actor) {
       const team = current(server, actor);
       if (!team) return { reason: 'leadership_changed' };
       const roles = await availableRoles(1_800);
-      if (!current(server, actor, team)) return { reason: 'leadership_changed' };
-      return { team, roles, selected: findRoles.all(team.id).map(({ role_id }) => role_id) };
+      const latest = current(server, actor, team);
+      if (!latest) return { reason: 'leadership_changed' };
+      return { team: latest, roles, selected: findRoles.all(team.id).map(({ role_id }) => role_id) };
     },
-    async edit(server, actor, expected, description, roleIds) {
-      const team = current(server, actor, expected);
-      if (!team) return { reason: 'leadership_changed' };
-      const { draft, reason } = validateDraft({ name: team.name, recruitment: team.recruitment, description, roleIds });
+    async edit(server, actor, expected, input, source) {
+      if (!current(server, actor, expected)) return { reason: 'leadership_changed' };
+      const { draft, reason } = validateDraft(input);
       if (reason) return { reason };
-      const available = roleIds.length ? await availableRoles(5_000) : [];
-      if (roleIds.some((id) => !available.some((role) => role.id === id))) return { reason: 'invalid_roles' };
-      return tx(() => {
-        if (!current(server, actor, expected)) return { reason: 'leadership_changed' };
-        edit.run(draft.description, new Date().toISOString(), team.id);
-        clearRoles.run(team.id);
-        for (const id of roleIds) addRole.run(team.id, id);
-        return { team };
+      const available = draft.roleIds.length ? await availableRoles(5_000) : [];
+      if (draft.roleIds.some((id) => !available.some((role) => role.id === id))) return { reason: 'invalid_roles' };
+      const operation = tx(() => {
+        const team = current(server, actor, expected);
+        if (!team) return { reason: 'leadership_changed' };
+        if (team.management_version !== expected.management_version) return { reason: 'stale_management' };
+        const renamed = draft.name !== team.name;
+        const pending = operations.all(guildId, team.id);
+        if ((renamed && pending.length) || (draft.recruitment === 'closed' &&
+            pending.some(({ kind, invite_id }) => kind === 'join' && !invite_id))) return { reason: 'incompatible_operation' };
+        if (renamed) {
+          if (rename.conflict(team, draft.normalizedName)) return { reason: 'duplicate_name' };
+          if (!rename.reserve(team, draft, source)) return { reason: 'execution_failed' };
+          return { team: { ...team, state: 'needs_review' }, renamed };
+        }
+        save(team, draft);
+        return { team, recruitment: draft.recruitment };
       });
+      return operation.renamed ? rename.apply(operation.team, finalize) : operation;
+    },
+    async recoverRename(teamId) {
+      const team = tx(() => rename.claim(teamId));
+      if (!team) return { reason: 'rename_unavailable' };
+      return { ...await rename.apply(team, finalize), recovered: true };
     },
     transfer(server, actor, target, expected, joinedAt) {
       return tx(() => {

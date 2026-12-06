@@ -41,6 +41,8 @@ test('o registro envia somente definições de slash commands para a rota do ser
   await deployCommands({ post }, { clientId, guildId }, commands);
 
   assert.equal(post.mock.callCount(), 3);
+  assert.deepEqual(post.mock.calls[2].arguments[1].body.options.map(({ name }) => name),
+    ['convidar', 'editar', 'expulsar', 'transferir-lideranca', 'excluir']);
   assert.equal(post.mock.calls[2].arguments[1].body.options[0].options[0].type, ApplicationCommandOptionType.User);
   assert.deepEqual(post.mock.calls[0].arguments, [
     `/applications/${clientId}/guilds/${guildId}/commands`,

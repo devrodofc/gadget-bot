@@ -68,7 +68,8 @@ export function myTeamMessage(team, userId) {
     const box = container('# 👥 Minha equipe');
     const status = team.state === 'none'
       ? 'Você ainda não faz parte de uma equipe.\n\nUtilize a Central de Equipes para criar uma equipe ou procurar oportunidades de colaboração.'
-      : team.state === 'deleting' ? 'A exclusão da sua equipe está em andamento ou aguarda revisão administrativa.'
+      : team.state === 'renaming' ? 'A renomeação da sua equipe está em andamento ou aguarda revisão administrativa.'
+        : team.state === 'deleting' ? 'A exclusão da sua equipe está em andamento ou aguarda revisão administrativa.'
         : 'Sua equipe ainda está em criação ou aguardando revisão.';
     return message(box.addTextDisplayComponents((text) => text.setContent(status)));
   }

@@ -68,6 +68,13 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
         ...(cancelled === true ? { cancelled } : {}),
       };
     }],
+    ['team.manage.rename', ({ origin, result, metadata }) => {
+      if (origin !== 'modal' || result !== 'success' || !metadata) return;
+      const { oldName, newName, recruitment, recovered } = metadata;
+      if (![oldName, newName].every((name) => typeof name === 'string' && normalizeTeamName(name)?.name === name) ||
+          oldName === newName || !Object.hasOwn(recruitmentLabels, recruitment)) return;
+      return { oldName, newName, recruitment, ...(recovered === true ? { recovered } : {}) };
+    }],
     ...['recruitment', 'edit', 'expel', 'transfer', 'invalid'].map((kind) => [`team.manage.${kind}`, ({ origin, result, metadata }) => {
       if (!['slash_command', 'modal', 'button'].includes(origin) || !metadata) return;
       const { name, motive, reason, recruitment, operationId } = metadata;
@@ -189,13 +196,13 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
       }
 
       // O envio passa pela validação das permissões efetivas na API do Discord.
-      const expulsion = record.action === 'team.manage.expel' && record.result === 'success';
-      if (expulsion && !channel.permission_overwrites?.some(({ id, type, deny }) => id === guildId && type === OverwriteType.Role &&
+      const notifyAdmins = ['team.manage.expel', 'team.manage.rename'].includes(record.action) && record.result === 'success';
+      if (notifyAdmins && !channel.permission_overwrites?.some(({ id, type, deny }) => id === guildId && type === OverwriteType.Role &&
           (BigInt(deny) & PermissionFlagsBits.ViewChannel) !== 0n)) {
-        logger.warn('Canal privado de auditoria não confirmado. Expulsão registrada somente no SQLite.');
+        logger.warn('Canal privado de auditoria não confirmado. Ação registrada somente no SQLite.');
         return;
       }
-      await rest.post(Routes.channelMessages(logChannelId), { body: auditLogMessage(record, expulsion ? admins : []), signal });
+      await rest.post(Routes.channelMessages(logChannelId), { body: auditLogMessage(record, notifyAdmins ? admins : []), signal });
     } catch {
       logger.warn('Canal de auditoria indisponível ou sem permissão de envio. Registro preservado no SQLite.');
     }

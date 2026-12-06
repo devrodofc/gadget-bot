@@ -5,6 +5,10 @@ import { commands } from '../src/commands/registry.js';
 import { openDatabase } from '../src/database/connection.js';
 import { handleInteraction } from '../src/interactions/handle-interaction.js';
 import { createManagementHandler } from '../src/interactions/team-management.js';
+import { createTeamDeletion } from '../src/modules/teams/deletion.js';
+import { teamCreationStore } from '../src/modules/teams/creation-store.js';
+import { overwrites } from '../src/modules/teams/creation.js';
+import { teamCategoryName } from '../src/modules/teams/creation-rules.js';
 import { createTeamManagement } from '../src/modules/teams/management.js';
 import { createTeamParticipation } from '../src/modules/teams/participation.js';
 import { createTeamInvites } from '../src/modules/teams/invites.js';
@@ -55,13 +59,16 @@ test('recrutamento abre, fecha, preserva convites e bloqueia fechamento com rese
   using db = openDatabase(':memory:');
   const { management, teamInvites } = setup(t, db);
   const invite = await teamInvites.issue(leader, id(10));
-  assert.equal(management.recruitment(guild, member, 'closed').reason, 'leadership_changed');
-  assert.equal(management.recruitment(guild, leader, 'closed').recruitment, 'closed');
+  const change = async (actor, recruitment) => management.edit(guild, actor,
+    (await management.editSnapshot(guild, leader)).team,
+    { name: 'Pixel Forge', description: null, recruitment, roleIds: [] });
+  assert.equal((await change(member, 'closed')).reason, 'leadership_changed');
+  assert.equal((await change(leader, 'closed')).recruitment, 'closed');
   assert.equal(db.prepare('SELECT state FROM team_invites WHERE id = ?').get(invite.id).state, 'PENDING');
-  assert.equal(management.recruitment(guild, leader, 'open').recruitment, 'open');
+  assert.equal((await change(leader, 'open')).recruitment, 'open');
   db.prepare(`INSERT INTO team_participation_operations (id,guild_id,user_id,team_id,role_id,kind,state,started_at)
     VALUES (?,?,?,?,?,'join','applying',?)`).run('reservation', guild, id(40), teamId, role, timestamp);
-  assert.equal(management.recruitment(guild, leader, 'closed').reason, 'incompatible_operation');
+  assert.equal((await change(leader, 'closed')).reason, 'incompatible_operation');
   assert.equal(management.transfer(guild, leader, member, undefined, timestamp).reason, 'incompatible_operation');
 });
 
@@ -69,18 +76,26 @@ test('edição preenche os valores, valida cargos e permite limpar descrição e
   using db = openDatabase(':memory:');
   const context = setup(t, db);
   const snapshot = await context.management.editSnapshot(guild, leader);
-  assert.equal((await context.management.edit(guild, leader, snapshot.team, 'x', [id(30)])).reason, 'invalid_roles');
-  await context.management.edit(guild, leader, snapshot.team, 'Descrição atual', [id(9)]);
+  const draft = { name: 'Pixel Forge', description: 'Descrição atual', recruitment: 'open', roleIds: [id(9)] };
+  assert.equal((await context.management.edit(guild, leader, snapshot.team, { ...draft, roleIds: [id(30)] })).reason, 'invalid_roles');
+  await context.management.edit(guild, leader, snapshot.team, draft);
   const cmd = slash(t, 40, 'editar');
   await handleInteraction(cmd, guild, commands, context.recordAudit, context);
   const modal = cmd.showModal.mock.calls[0].arguments[0].toJSON();
-  assert.equal(modal.components[0].component.value, 'Descrição atual');
-  assert.equal(modal.components[1].component.options[0].default, true);
+  assert.equal(modal.components[0].component.value, 'Pixel Forge');
+  assert.equal(modal.components[0].component.required, true);
+  assert.equal(modal.components[1].component.value, 'Descrição atual');
+  assert.equal(modal.components[2].component.required, true);
+  assert.equal(modal.components[2].component.options.find(({ value }) => value === 'open').default, true);
+  assert.equal(modal.components[3].component.options[0].default, true);
   const response = { ...cmd, id: id(41), isModalSubmit: () => true, customId: modal.custom_id,
-    fields: { fields: new Map([['description', ''], ['roles', []]]), getTextInputValue: () => '', getStringSelectValues: () => [] } };
+    fields: { fields: new Map([['description', ''], ['roles', []]]), getTextInputValue: (key) => key === 'name' ? 'Pixel Forge' : '', getStringSelectValues: (key) => key === 'recruitment' ? ['closed'] : [] } };
   await handleInteraction(response, guild, commands, context.recordAudit, context);
-  assert.deepEqual({ ...db.prepare('SELECT description, role_id FROM teams').get() }, { description: null, role_id: role });
+  assert.deepEqual({ ...db.prepare('SELECT description, role_id, recruitment FROM teams').get() }, { description: null, role_id: role, recruitment: 'closed' });
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM team_recruitment_roles').get().n, 0);
+  const auditBody = context.auditRest.post.mock.calls[0].arguments[1].body;
+  assert.deepEqual(auditBody.allowed_mentions.users, []);
+  assert.match(JSON.stringify(auditBody.components), /Fechado/);
 });
 
 test('expulsão só executa após confirmação, aplica cooldown e notifica apenas a lista administrativa', async (t) => {
@@ -140,7 +155,10 @@ test('transferência preserva vínculos, invalida convites e revoga solicitaçõ
   for (const [actor, visible] of [[leader, false], [member, true]]) {
     const help = { ...slash(t, 58, '', actor), commandName: 'help', options: undefined };
     await handleInteraction(help, guild, commands, undefined, context);
-    assert.equal(JSON.stringify(help.reply.mock.calls[0].arguments[0]).includes('/equipe transferir-lideranca'), visible);
+    const helpText = JSON.stringify(help.reply.mock.calls[0].arguments[0]);
+    assert.equal(helpText.includes('/equipe transferir-lideranca'), visible);
+    assert.equal(helpText.includes('/equipe editar'), visible);
+    assert.equal(helpText.includes('/equipe recrutamento'), false);
   }
 });
 
@@ -155,4 +173,123 @@ test('falha incerta no Discord mantém vínculo e reserva e não notifica admini
   assert.equal(db.prepare('SELECT state FROM team_participation_operations').get().state, 'needs_review');
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM team_cooldowns').get().n, 0);
   assert.equal(context.auditRest.post.mock.calls.some(({ arguments: [, { body }] }) => body.allowed_mentions.users.length > 0), false);
+});
+
+function renameSetup(t, db) {
+  const context = setup(t, db);
+  const categoryId = id(8);
+  const botRole = { id: id(95), position: 10, permissions: String(PermissionFlagsBits.ManageRoles | PermissionFlagsBits.ManageChannels) };
+  let discordRole = { id: role, position: 1, permissions: '0', managed: false, mentionable: false, name: 'Pixel Forge' };
+  let category = { id: categoryId, guild_id: guild, type: ChannelType.GuildCategory,
+    name: teamCategoryName('Pixel Forge'), permission_overwrites: overwrites(guild, role, bot) };
+  const faults = { afterPatch: async () => {} };
+  const writer = {
+    async get(route) {
+      assert.equal(db.isTransaction, false);
+      if (route === Routes.guildRoles(guild)) return [botRole, discordRole];
+      if (route === Routes.guildMember(guild, bot)) return { user: { id: bot }, roles: [botRole.id] };
+      assert.equal(route, Routes.channel(categoryId));
+      return category;
+    },
+    patch: t.mock.fn(async (route, { body }) => {
+      assert.equal(db.isTransaction, false);
+      assert.deepEqual(Object.keys(body), ['name']);
+      let resource;
+      if (route === Routes.guildRole(guild, role)) resource = discordRole = { ...discordRole, ...body };
+      else {
+        assert.equal(route, Routes.channel(categoryId));
+        resource = category = { ...category, ...body };
+      }
+      await faults.afterPatch(route);
+      return resource;
+    }),
+  };
+  const management = createTeamManagement(db, { rest: writer, writer, guildId: guild, botUserId: () => bot });
+  const teamManagement = createManagementHandler({ management, participation: context.participation, recordAudit: context.recordAudit });
+  return { ...context, writer, faults, management, teamManagement, botRole };
+}
+
+const renameDraft = { name: 'Dream Studios', description: 'Nova descrição', recruitment: 'closed', roleIds: [] };
+const renameSource = { interactionId: id(97), channelId: channel };
+
+test('formulário renomeia cargo e categoria por ID e notifica apenas administradores', async (t) => {
+  using db = openDatabase(':memory:');
+  const context = renameSetup(t, db);
+  db.prepare("INSERT INTO team_channels VALUES (?, ?, 'general')").run(teamId, id(93));
+  const cmd = slash(t, 94, 'editar');
+  await handleInteraction(cmd, guild, commands, context.recordAudit, context);
+  const result = { ...cmd, id: renameSource.interactionId, isModalSubmit: () => true,
+    customId: cmd.showModal.mock.calls[0].arguments[0].toJSON().custom_id,
+    fields: { fields: new Map([['description', true]]), getTextInputValue: (key) => renameDraft[key],
+      getStringSelectValues: () => ['closed'] } };
+  await handleInteraction(result, guild, commands, context.recordAudit, context);
+  assert.deepEqual(context.writer.patch.mock.calls.map(({ arguments: [route, { body }] }) => [route, body.name]), [
+    [Routes.guildRole(guild, role), 'Dream Studios'], [Routes.channel(id(8)), '✦ 𝗗𝗥𝗘𝗔𝗠 𝗦𝗧𝗨𝗗𝗜𝗢𝗦 ✦'],
+  ]);
+  const team = db.prepare('SELECT * FROM teams').get();
+  assert.equal(team.name, 'Dream Studios');
+  assert.equal(team.description, 'Nova descrição');
+  assert.equal(team.recruitment, 'closed');
+  assert.equal(team.id, teamId);
+  assert.equal(team.role_id, role);
+  assert.equal(team.category_id, id(8));
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM team_members').get().n, 2);
+  assert.equal(db.prepare('SELECT channel_id FROM team_channels').get().channel_id, id(93));
+  const notices = context.auditRest.post.mock.calls.map(({ arguments: [, { body }] }) => body);
+  assert.equal(notices.length, 1);
+  assert.deepEqual(notices[0].allowed_mentions, { parse: [], users: [admin], roles: [], replied_user: false });
+  assert.match(JSON.stringify(notices[0].components), /Equipe renomeada.*Pixel Forge.*Dream Studios.*BRT/);
+  const snapshot = await context.management.editSnapshot(guild, leader);
+  await context.management.edit(guild, leader, snapshot.team, { ...renameDraft, description: 'Outra descrição' });
+  assert.equal(context.writer.patch.mock.callCount(), 2);
+});
+
+test('renomeação reserva nome contra criações, outras edições e exclusão', async (t) => {
+  using db = openDatabase(':memory:');
+  const context = renameSetup(t, db);
+  const snapshot = await context.management.editSnapshot(guild, leader);
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  context.faults.afterPatch = async (route) => {
+    if (route === Routes.guildRole(guild, role)) { entered.resolve(); await release.promise; }
+  };
+  const apply = context.management.edit(guild, leader, snapshot.team, renameDraft, renameSource);
+  await entered.promise;
+  try {
+    assert.equal(teamCreationStore(db).reserve(guild, id(100), {
+      ...renameDraft, normalizedName: 'dream studios',
+    }).reason, 'duplicate_name');
+    assert.equal((await context.management.edit(guild, leader, snapshot.team, renameDraft, renameSource)).reason, 'leadership_changed');
+    const deletion = createTeamDeletion(db, { guildId: guild, adminUserIds: [admin] });
+    assert.equal(deletion.preview({ guild, actor: admin, mode: 'admin', target: teamId, motive: 'Teste' }).reason, 'deletion_missing');
+  } finally { release.resolve(); }
+  assert.equal((await apply).newName, 'Dream Studios');
+});
+
+test('reconcilia resposta perdida sem repetir alterações já aplicadas', async (t) => {
+  using db = openDatabase(':memory:');
+  const { management, faults, writer, botRole } = renameSetup(t, db);
+  const { team } = await management.editSnapshot(guild, leader);
+  assert.equal((await management.edit(guild, member, team, renameDraft, renameSource)).reason, 'leadership_changed');
+  const reserved = teamCreationStore(db).reserve(guild, id(101), { ...renameDraft, normalizedName: 'dream studios' });
+  assert.ok(reserved.id);
+  assert.equal((await management.edit(guild, leader, team, renameDraft, renameSource)).reason, 'duplicate_name');
+  teamCreationStore(db).release(reserved.id);
+  faults.afterPatch = async (route) => {
+    if (route === Routes.channel(id(8))) throw new Error('Resposta simulada perdida.');
+  };
+  assert.equal((await management.edit(guild, leader, team, renameDraft, renameSource)).result, 'failure');
+  const pending = db.prepare('SELECT * FROM team_renames').get();
+  assert.equal(pending.state, 'needs_review');
+  assert.ok(pending.role_confirmed_at);
+  assert.equal(pending.category_confirmed_at, null);
+  assert.equal(db.prepare('SELECT name FROM teams').get().name, 'Pixel Forge');
+
+  const resumed = createTeamManagement(db, { writer, guildId: guild, botUserId: () => bot });
+  botRole.permissions = '0';
+  assert.equal((await resumed.recoverRename(teamId)).reason, 'rename_resources');
+  botRole.permissions = String(PermissionFlagsBits.ManageRoles | PermissionFlagsBits.ManageChannels);
+  assert.equal((await resumed.recoverRename(teamId)).newName, 'Dream Studios');
+  assert.equal(writer.patch.mock.callCount(), 2);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM team_renames').get().n, 0);
 });

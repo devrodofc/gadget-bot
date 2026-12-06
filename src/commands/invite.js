@@ -12,11 +12,7 @@ export const inviteCommand = {
   description: 'Comandos da equipe.',
   options: [{ name: 'convidar', type: ApplicationCommandOptionType.Subcommand, description: 'Convida um membro para sua equipe.',
     options: [{ name: 'membro', type: ApplicationCommandOptionType.User, description: 'Pessoa que receberá o convite.', required: true }] },
-  { name: 'recrutamento', type: Subcommand, description: 'Altera o estado do recrutamento.', options: [
-    { name: 'status', type: Text, description: 'Estado do recrutamento.', required: true,
-      choices: [{ name: 'Aberto', value: 'open' }, { name: 'Fechado', value: 'closed' }] },
-  ] },
-  { name: 'editar', type: Subcommand, description: 'Edita as informações e funções procuradas.' },
+  { name: 'editar', type: Subcommand, description: 'Edita o nome, a descrição, o recrutamento e as funções procuradas.' },
   { name: 'expulsar', type: Subcommand, description: 'Remove um integrante da equipe.', options: [memberOption,
     { name: 'motivo', type: Text, description: 'Motivo da expulsão.', required: true, max_length: 250 }] },
   { name: 'transferir-lideranca', type: Subcommand, description: 'Transfere a liderança para outro integrante.', options: [memberOption] },

@@ -67,7 +67,10 @@ async function start() {
     const teamQueries = createTeamQueries(database, { rest: client.rest, guildId });
     const participation = createTeamParticipation(database, { writer: publisher, guildId });
     const teamInvites = createTeamInvites(database, { rest: client.rest, guildId });
-    const management = createTeamManagement(database, { rest: client.rest, guildId, recruitmentRoleIds });
+    const management = createTeamManagement(database, {
+      rest: client.rest, writer: publisher, guildId, recruitmentRoleIds, botUserId: () => client.user?.id,
+      protectedChannelIds: [logChannelId, teamPanelChannelId],
+    });
     const teamManagement = createManagementHandler({ management, participation, recordAudit });
     const deletion = createTeamDeletion(database, {
       guildId, writer: publisher, adminUserIds, recruitmentRoleIds, botUserId: () => client.user?.id,

@@ -4,13 +4,14 @@ import { participationMessages } from '../modules/teams/participation.js';
 import { editTeamForm, managementConfirmation, managementMessage } from '../templates/team-management.js';
 import { isPrivateTeamMessage } from './team-participation.js';
 import { creationMessages } from '../modules/teams/creation-rules.js';
+import { renameAuditEvent } from '../modules/teams/rename.js';
 import { createTeamConfirmations } from './team-confirmations.js';
 
 const success = {
   edit: 'Informações da equipe atualizadas.', expel: 'Integrante expulso. Restrição de entrada voluntária aplicada por 24 horas.',
   transfer: 'Liderança transferida. Você continua na equipe como integrante.',
 };
-const kinds = { recrutamento: 'recruitment', editar: 'edit', expulsar: 'expel', 'transferir-lideranca': 'transfer' };
+const kinds = { editar: 'edit', expulsar: 'expel', 'transferir-lideranca': 'transfer' };
 const fallback = (reason) => managementMessages[reason] ?? participationMessages[reason] ?? creationMessages[reason] ?? participationMessages.execution_failed;
 
 export function createManagementHandler({ management, participation, recordAudit }) {
@@ -38,8 +39,7 @@ export function createManagementHandler({ management, participation, recordAudit
       let target;
       try {
         if (kind !== 'edit') await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        if (kind === 'recruitment') operation = management.recruitment(guild, actor, interaction.options.getString('status', true));
-        else if (kind === 'edit') {
+        if (kind === 'edit') {
           const snapshot = await management.editSnapshot(guild, actor);
           if (!snapshot.reason) {
             const nonce = remember(interaction, { kind, team: snapshot.team, hasRoles: snapshot.roles.length > 0 });
@@ -60,8 +60,7 @@ export function createManagementHandler({ management, participation, recordAudit
         }
       } catch { operation = { result: 'failure', reason: 'execution_failed' }; }
       await audit(interaction, kind, 'slash_command', operation, { target });
-      const content = operation.reason ? fallback(operation.reason) :
-        `Recrutamento ${operation.recruitment === 'open' ? 'aberto' : 'fechado'}.`;
+      const content = fallback(operation.reason);
       if (interaction.deferred) await interaction.editReply(content);
       else await interaction.reply({ content, flags: MessageFlags.Ephemeral });
       return { auditHandled: true };
@@ -87,14 +86,19 @@ export function createManagementHandler({ management, participation, recordAudit
       let operation;
       const { guild, actor, target, team, kind, joinedAt } = entry;
       try {
-        if (kind === 'edit') operation = await management.edit(guild, actor, team,
-          interaction.fields.fields.has('description') ? interaction.fields.getTextInputValue('description') : null,
-          entry.hasRoles && interaction.fields.fields.has('roles') ? interaction.fields.getStringSelectValues('roles') : []);
+        if (kind === 'edit') operation = await management.edit(guild, actor, team, {
+          name: interaction.fields.getTextInputValue('name'),
+          description: interaction.fields.fields.has('description') ? interaction.fields.getTextInputValue('description') : null,
+          recruitment: interaction.fields.getStringSelectValues('recruitment')[0],
+          roleIds: entry.hasRoles && interaction.fields.fields.has('roles') ? interaction.fields.getStringSelectValues('roles') : [],
+        }, { interactionId: interaction.id, channelId: interaction.channelId });
         else if (kind === 'transfer') operation = management.transfer(guild, actor, target, team, joinedAt);
         else operation = await participation.expel(guild, actor, target, team.id, team.leadership_version, joinedAt);
       } catch { operation = { result: 'failure', reason: 'execution_failed' }; }
-      await audit(interaction, kind, origin, operation, entry);
-      await interaction.editReply(managementMessage(operation.reason ? fallback(operation.reason) : success[kind]));
+      if (operation.newName) await recordAudit?.(renameAuditEvent(guild, operation));
+      else await audit(interaction, kind, origin, operation, entry);
+      await interaction.editReply(managementMessage(operation.reason ? fallback(operation.reason) :
+        operation.newName ? 'Equipe renomeada e informações atualizadas.' : success[kind]));
     },
   };
 }

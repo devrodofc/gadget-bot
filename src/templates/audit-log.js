@@ -48,12 +48,14 @@ export function auditLogMessage(record, administrators = []) {
     ? inviteTitles[record.action] : undefined;
   const managementTitle = record.result === 'success' && ({
     'team.manage.recruitment': `✅ Recrutamento ${record.metadata.recruitment === 'open' ? 'aberto' : 'fechado'}`,
+    'team.manage.rename': '📝 Equipe renomeada',
     'team.manage.edit': '✅ Informações da equipe alteradas',
     'team.manage.expel': '⚠️ Integrante expulso',
     'team.manage.transfer': '👑 Liderança transferida',
   })[record.action];
   const expelled = record.action === 'team.manage.expel' && record.result === 'success';
-  const notices = expelled ? administrators : [];
+  const renamed = record.action === 'team.manage.rename' && record.result === 'success';
+  const notices = expelled || renamed ? administrators : [];
   const deletion = record.action === 'team.delete';
   const deletionTitle = deletion && (
     record.metadata.cancelled ? '↩️ Exclusão cancelada' :
@@ -62,6 +64,8 @@ export function auditLogMessage(record, administrators = []) {
   const heading = created ? '✅ Equipe criada' : participated || inviteTitle || managementTitle || deletionTitle || (button && record.result === 'success' ? '🔘 Botão acionado' : title);
   const details = [
     ['Responsável', record.actorUserId && userMention(record.actorUserId)],
+    ['Nome anterior', renamed && safeText(record.metadata.oldName, 100)],
+    ['Novo nome', renamed && safeText(record.metadata.newName, 100)],
     ['Canal', !deletion && record.channelId && channelMention(record.channelId)],
     ['Comando', record.metadata.command && `/${record.metadata.command}`],
     ['Botão', record.metadata.navigation ? `${button?.label} (paginação)` : button?.label],
@@ -77,8 +81,9 @@ export function auditLogMessage(record, administrators = []) {
     ['Recuperação', deletion && record.metadata.recovery && 'Retomada administrativa'],
     ['Recursos', deletion && record.result === 'failure' && record.metadata.remaining !== undefined &&
       `${record.metadata.removed} confirmados · ${record.metadata.remaining} pendentes`],
-    ['Recrutamento', created && recruitmentLabels[record.metadata.recruitment]],
-    ['Equipe afetada', !(created || ((participated || invitation || managementTitle || deletion) && name)) && record.teamId],
+    ['Recrutamento', (created || record.action === 'team.manage.edit') && recruitmentLabels[record.metadata.recruitment]],
+    ['Recuperação', renamed && record.metadata.recovered && 'Retomada administrativa'],
+    ['Equipe afetada', !renamed && !(created || ((participated || invitation || managementTitle || deletion) && name)) && record.teamId],
     ['Motivo informado', deletion && record.result !== 'success' && record.metadata.motive && safeText(record.metadata.motive, 500)],
     ['Motivo', (expelled || (deletion && record.result === 'success')) && record.metadata.motive ? safeText(record.metadata.motive, 500) : cooldown ? cooldownLabels[cooldown.reason] : deletionMessages[record.reason] ?? managementMessages[record.reason] ?? inviteMessages[record.reason] ?? reasons[record.reason] ?? participationMessages[record.reason] ?? creationMessages[record.reason]],
     ['Cooldown', expelled && '24 horas'],

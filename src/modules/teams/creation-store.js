@@ -5,7 +5,10 @@ export function teamCreationStore(database) {
     SELECT teams.state FROM team_members JOIN teams ON teams.id = team_members.team_id
     WHERE team_members.guild_id = ? AND team_members.user_id = ?
   `);
-  const existingName = database.prepare('SELECT 1 FROM teams WHERE guild_id = ? AND normalized_name = ?');
+  const existingName = database.prepare(`
+    SELECT 1 FROM teams WHERE guild_id = ? AND normalized_name = ?
+    UNION ALL SELECT 1 FROM team_renames WHERE guild_id = ? AND normalized_name = ?
+  `);
   const participation = database.prepare('SELECT 1 FROM team_participation_operations WHERE guild_id = ? AND user_id = ?');
   const insert = database.prepare(`
     INSERT INTO teams (id, guild_id, name, normalized_name, description, leader_id, recruitment,
@@ -26,7 +29,7 @@ export function teamCreationStore(database) {
     if (participation.get(guildId, leaderId)) return 'participation_pending';
     const member = membership.get(guildId, leaderId);
     if (member) return member.state === 'active' ? 'already_member' : 'creation_pending';
-    if (existingName.get(guildId, normalizedName)) return 'duplicate_name';
+    if (existingName.get(guildId, normalizedName, guildId, normalizedName)) return 'duplicate_name';
   }
 
   return {
