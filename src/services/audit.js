@@ -6,6 +6,7 @@ import { creationMessages, normalizeTeamName, recruitmentLabels, teamChannels } 
 import { panelActions } from '../modules/teams/panel-actions.js';
 import { inviteMessages } from '../modules/teams/invites.js';
 import { cleanMotive, managementMessages } from '../modules/teams/management.js';
+import { interventionMessages } from '../modules/teams/admin-interventions.js';
 import { deletionMessages } from '../modules/teams/deletion-rules.js';
 import { cooldownLabels } from '../modules/teams/cooldowns.js';
 import { isTeamId, participationMessages } from '../modules/teams/participation.js';
@@ -53,6 +54,24 @@ export function createAuditService(database, { rest, guildId, logChannelId, comm
   const admins = [...new Set(adminUserIds.filter(isSnowflake))].slice(0, 100);
   const commandNames = new Set(commands.flatMap((command) => commandEntries(command).map(({ path }) => path)));
   const actions = new Map([
+    ...['join', 'leave', 'reset', 'leadership', 'denied', 'failure', 'cancelled', 'recovered'].map((action) =>
+      [`team.admin.${action}`, ({ origin, metadata }) => {
+        if (!['button', 'slash_command'].includes(origin) || !metadata) return;
+        const { kind, motive, name, capacity, occupied, reason, successor, cooldownEnd, operationId, status } = metadata;
+        return {
+          ...(['join', 'leave', 'reset'].includes(kind) ? { kind } : {}),
+          ...(cleanMotive(motive) ? { motive: cleanMotive(motive) } : {}),
+          ...(typeof name === 'string' && normalizeTeamName(name)?.name === name ? { name } : {}),
+          ...(Number.isSafeInteger(capacity) && capacity > 0 ? { capacity } : {}),
+          ...(Number.isSafeInteger(occupied) && occupied > 0 ? { occupied } : {}),
+          ...(Object.hasOwn(interventionMessages, reason) || Object.hasOwn(participationMessages, reason) ? { reason } : {}),
+          ...(isSnowflake(successor) ? { successor } : {}),
+          ...(typeof cooldownEnd === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(cooldownEnd) &&
+            Number.isFinite(Date.parse(cooldownEnd)) ? { cooldownEnd } : {}),
+          ...(isTeamId(operationId) ? { operationId } : {}),
+          ...(['cancelled', 'recovered'].includes(status) ? { status } : {}),
+        };
+      }]),
     ['team.delete', ({ origin, metadata }) => {
       if (!['button', 'slash_command'].includes(origin) || !metadata) return;
       const { name, motive, reason, mode, affected, recovery, removed, remaining, cancelled } = metadata;

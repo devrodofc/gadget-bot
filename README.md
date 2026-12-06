@@ -212,6 +212,38 @@ Use o servidor de testes e duas contas humanas sem equipe no início. A conta **
 5. Com B, convide A para a equipe recriada. Aceite com A durante o cooldown. Com B, tente usar a exclusão administrativa e confira a recusa. Com A, selecione **Pixel Forge** por autocomplete em `/admin equipe excluir`, informe o motivo e confira os dois integrantes e os recursos na confirmação. Após confirmar, verifique que ambos estão sem equipe, que o cooldown preexistente de A se mantém e que o log mostra o motivo administrativo.
 6. Para validar a recuperação, crie outra equipe descartável. Com A, coloque manualmente um canal descartável e não registrado na categoria, se sua conta já tiver essa permissão no servidor de testes. Confirme a exclusão administrativa e confira que o canal extra e os recursos registrados continuam presentes. Mova o canal extra para fora e retome a exclusão com nova confirmação. Verifique que o canal extra permanece e que a auditoria identifica a retomada.
 
+## Intervenções administrativas
+
+As intervenções exigem que a conta esteja em `DISCORD_ADMIN_USER_IDS`. As permissões administrativas do Discord não conferem acesso ao bot. Confirme cada operação em privado em até cinco minutos. As confirmações são de uso único.
+
+| Comando | Regras |
+| --- | --- |
+| `/admin equipe adicionar equipe membro motivo` | Ignora capacidade, recrutamento fechado, cooldown e convite. Preserva o cooldown existente, cancela convites incompatíveis e bloqueia membros já vinculados a qualquer equipe. |
+| `/admin equipe remover equipe membro motivo [novo-lider]` | Revoga o cargo e aplica cooldown de 24 horas. Ao remover o líder, exige um sucessor que já tenha o vínculo e o cargo da equipe. A transferência e a remoção são gravadas juntas e os convites do antigo líder são invalidados. Para o líder que está sozinho, use `/admin equipe excluir`. |
+| `/admin membro resetar-cooldown membro motivo` | Mostra o término original e remove somente o cooldown ativo apresentado na confirmação. Vínculos, cargos e convites são preservados. |
+
+Para adicionar ou remover, use o autocomplete e selecione a equipe ativa. O bot verifica o vínculo, as reservas, a identidade no servidor, o cargo registrado e a hierarquia antes da alteração. Adições administrativas podem levar a ocupação acima de seis. A entrada comum continua sujeita à capacidade. A auditoria registra o motivo, as recusas, os cancelamentos e as recuperações sem notificar usuários por menção.
+
+### Recuperar intervenção administrativa
+
+A migração `010_admin_participation.sql` acrescenta motivo, sucessor e origem da ação à reserva existente. Uma resposta incerta mantém a reserva. Em uma remoção de líder, o SQLite preserva o líder original e protege a equipe de outras mudanças de participação até a reconciliação.
+
+1. Pare todas as instâncias do bot e faça backup. No servidor de testes, compare os IDs do membro, do cargo e, quando houver, do sucessor. Consulte a reserva pelo ID exibido na resposta privada ou procure em `team_participation_operations` pelas linhas do servidor com `admin_motive IS NOT NULL`. Na auditoria do Discord, procure `GADGET participação <ID da operação>`.
+2. A presença do cargo confirma uma adição. A ausência confirma uma remoção. O sucessor deve continuar com o cargo da equipe. Se os dados divergirem, mantenha a reserva e revise a ação no Discord. Após a revisão, um responsável com as permissões adequadas pode acertar manualmente apenas o cargo identificado na reserva, caso decida concluir a intervenção.
+3. Com o bot parado e a configuração do servidor de testes, execute o script. Ele consulta o estado real do cargo, conclui os vínculos e a eventual sucessão no SQLite e registra a recuperação. O script mantém a reserva se o estado esperado não for confirmado e não repete a alteração de cargo.
+
+```bash
+node --env-file-if-exists=.env scripts/recover-team-intervention.js ID_DA_OPERACAO ID_DO_SERVIDOR_DE_TESTES
+```
+
+### Validar com duas contas
+
+1. Configure a conta **A** em `DISCORD_ADMIN_USER_IDS` e use **B** como membro comum. Execute `npm run deploy:commands` e `npm start` no servidor de testes. Confira os novos comandos no `/help` de A e a recusa de B.
+2. Com B, crie uma equipe fechada. Com A, cancele uma tentativa de adição e depois confirme a própria adição via autocomplete. Verifique o cargo, o acesso e a ocupação.
+3. Com A, remova a própria associação e confira a perda de acesso e o cooldown. Adicione A novamente antes do vencimento e confirme que a restrição permanece.
+4. Tente remover B sem indicar sucessor. Depois confirme a remoção com A como sucessora. Confira a liderança de A, o cooldown de B e a auditoria. Tente remover A quando estiver sozinha e confira a orientação para usar o comando de exclusão.
+5. Com A, abra o reset do cooldown de B e confira o término original. Confirme o reset e repita a consulta para verificar que B já não tem restrição ativa. A validação acima de seis integrantes está coberta pelos testes automatizados.
+
 ## Criação de equipes
 
 **Criar equipe** abre um formulário nativo com nome e recrutamento obrigatórios e descrição opcional. O nome aceita de 3 a 50 caracteres com letras, números, espaços, hífens e sublinhados. Para comparar nomes, o bot ignora caixa, aplica normalização Unicode e reduz espaços consecutivos a um. A descrição aceita até 500 caracteres. **Procurando integrantes** aparece quando existem cargos elegíveis na lista configurada. Esses cargos são preferências de recrutamento e aparecem na confirmação com notificações desativadas. [Componentes de formulário do Discord](https://docs.discord.com/developers/components/reference#string-select)
@@ -304,6 +336,9 @@ Os testes usam bancos em memória ou arquivos temporários e simulam a API do Di
 | Comando | Categoria | Descrição |
 | --- | --- | --- |
 | `/help` | Membros | Exibe os comandos disponíveis do bot GADGET em uma resposta privada. |
+| `/admin equipe adicionar equipe membro motivo` | Administradores | Adiciona um integrante ignorando restrições de ingresso. |
+| `/admin equipe remover equipe membro motivo [novo-lider]` | Administradores | Remove administrativamente um integrante. |
+| `/admin membro resetar-cooldown membro motivo` | Administradores | Remove a restrição de entrada de 24 horas. |
 | `/admin painel publicar` | Administradores | Publica ou atualiza o painel de equipes no canal configurado. |
 | `/equipe convidar membro:@Usuário` | Líderes | Convida um membro para sua equipe. |
 | `/equipe editar` | Líderes | Edita o nome, a descrição, o recrutamento e as funções procuradas. |

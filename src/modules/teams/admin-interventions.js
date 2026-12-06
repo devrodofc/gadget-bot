@@ -1,0 +1,138 @@
+import { DiscordAPIError, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes, Routes } from 'discord.js';
+import { isSnowflake } from '../../config/env.js';
+import { compareRoles, assignedRoles } from './creation.js';
+import { createTeamCooldowns } from './cooldowns.js';
+import { cleanMotive } from './management.js';
+import { isTeamId } from './participation.js';
+
+export const adminInterventionPrefix = 'teams:admin:';
+export const interventionKinds = { adicionar: 'join', remover: 'leave', 'resetar-cooldown': 'reset' };
+export const interventionMessages = {
+  admin_denied: 'Você não tem autorização para esta operação.',
+  admin_invalid: 'Selecione um membro e informe um motivo válido.',
+  admin_member: 'Selecione um membro humano deste servidor.',
+  admin_successor: 'Selecione outro integrante da mesma equipe como novo líder.',
+  admin_unexpected_successor: 'Informe um sucessor somente ao remover o líder.',
+  admin_last_leader: 'O líder é o único integrante. Utilize /admin equipe excluir.',
+  admin_no_cooldown: 'O membro está sem cooldown ativo. Nenhuma alteração é necessária.',
+  admin_permissions: 'Revise o cargo da equipe e as permissões e a hierarquia do bot.',
+  admin_role_mismatch: 'O cargo no Discord diverge do vínculo registrado. Revise antes de continuar.',
+};
+
+export function createAdminInterventions(db, { participation, guildId, adminUserIds, rest, botUserId, recruitmentRoleIds = [], clock = Date.now }) {
+  const cooldowns = createTeamCooldowns(db);
+  const activeTeams = db.prepare(`
+    SELECT id AS value, name FROM teams WHERE guild_id = ? AND state = 'active'
+      AND instr(normalized_name, ?) > 0 ORDER BY normalized_name, id LIMIT 25
+  `);
+  const sharedRole = db.prepare('SELECT 1 FROM team_recruitment_roles WHERE role_id = ?');
+  const allowed = (guild, actor) => guild === guildId && isSnowflake(actor) && adminUserIds.includes(actor);
+
+  function preview(request) {
+    const { guild, actor, user, teamId, successor, kind, motive } = request;
+    if (!allowed(guild, actor)) return { reason: 'admin_denied' };
+    if (!isSnowflake(user) || !cleanMotive(motive) || !['join', 'leave', 'reset'].includes(kind)) return { reason: 'admin_invalid' };
+    if (kind !== 'reset') return participation.previewAdmin(kind, guild, user, teamId, successor);
+    if (participation.pending(user)) return { reason: 'participation_pending' };
+    const cooldown = cooldowns.active(guild, user, clock());
+    return cooldown ? { cooldown } : { reason: 'admin_no_cooldown' };
+  }
+
+  function roleIsSafe(role) {
+    return role?.managed === false && role.permissions === '0' && role.mentionable === false &&
+      role.id !== guildId && !recruitmentRoleIds.includes(role.id) && !sharedRole.get(role.id);
+  }
+
+  async function fetchMember(user) {
+    try {
+      return await rest.get(Routes.guildMember(guildId, user), { signal: AbortSignal.timeout(5_000) });
+    } catch (error) {
+      if (error instanceof DiscordAPIError && error.status === 404 && error.code === RESTJSONErrorCodes.UnknownMember) return null;
+      throw error;
+    }
+  }
+
+  return {
+    allowed,
+    preview,
+    autocomplete(guild, actor, query) {
+      if (!allowed(guild, actor) || typeof query !== 'string' || query.length > 100) return [];
+      const value = query.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLocaleLowerCase('pt-BR');
+      return activeTeams.all(guild, value).map(({ name, value }) => ({ name, value }));
+    },
+    async execute(request, expected, source) {
+      const operation = preview(request);
+      if (operation.reason) return { ...operation, result: 'denied' };
+      const { guild, actor, kind, user, teamId, successor, motive } = request;
+      if (kind === 'reset') {
+        const reset = cooldowns.reset(guild, user, expected.cooldown, clock());
+        return reset ? { cooldown: expected.cooldown, result: 'success' } : { reason: 'stale_confirmation', result: 'denied' };
+      }
+
+      const { team, joinedAt } = operation;
+      if (joinedAt !== expected.joinedAt || team.leadership_version !== expected.team.leadership_version ||
+          team.role_id !== expected.team.role_id || team.name !== expected.team.name) return { team, reason: 'stale_confirmation', result: 'denied' };
+      const botId = botUserId();
+      if (!isSnowflake(botId) || !isSnowflake(source.interactionId) || !isSnowflake(source.channelId)) {
+        return { team, reason: 'admin_permissions', result: 'failure' };
+      }
+      const [member, bot, roles, nextLeader] = await Promise.all([
+        fetchMember(user), fetchMember(botId),
+        rest.get(Routes.guildRoles(guild), { signal: AbortSignal.timeout(5_000) }),
+        successor ? fetchMember(successor) : null,
+      ]);
+      if (member?.user?.id !== user || member.user.bot || (successor && (nextLeader?.user?.id !== successor || nextLeader.user.bot))) {
+        return { team, reason: 'admin_member', result: 'denied' };
+      }
+      const role = roles.find(({ id }) => id === team.role_id);
+      const botRoles = bot?.user?.id === botId ? assignedRoles(roles, bot, guild) : [];
+      const permissions = new PermissionsBitField(botRoles.map((entry) => BigInt(entry.permissions)));
+      if (!roleIsSafe(role) || botRoles.some(({ id }) => id === role.id) ||
+          !permissions.has(PermissionFlagsBits.ManageRoles) || !botRoles.some((entry) => entry.id !== guild && compareRoles(entry, role) > 0)) {
+        return { team, reason: 'admin_permissions', result: 'failure' };
+      }
+      if (member.roles.includes(role.id) !== (kind === 'leave') || (successor && !nextLeader.roles.includes(role.id))) {
+        return { team, reason: 'admin_role_mismatch', result: 'failure' };
+      }
+      if (!allowed(guild, actor)) return { team, reason: 'admin_denied', result: 'denied' };
+      return participation.adminChange(kind, guild, user, teamId, joinedAt, {
+        actor, successor, motive, version: team.leadership_version, roleId: team.role_id, name: team.name, ...source,
+      });
+    },
+    async recover(id) {
+      const row = isTeamId(id) && participation.adminReservation(id);
+      if (!row) return { reason: 'stale_confirmation' };
+      const [member, roles, successor] = await Promise.all([
+        fetchMember(row.user_id),
+        rest.get(Routes.guildRoles(guildId), { signal: AbortSignal.timeout(5_000) }),
+        row.successor_id ? fetchMember(row.successor_id) : null,
+      ]);
+      if (!roleIsSafe(roles.find(({ id }) => id === row.role_id))) return { reason: 'admin_permissions', row };
+      if (!(member === null && row.kind === 'leave') && (member?.user?.id !== row.user_id || member.user.bot)) {
+        return { reason: 'admin_member', row };
+      }
+      if (row.successor_id && (successor?.user?.id !== row.successor_id ||
+          successor.user.bot || !successor.roles.includes(row.role_id))) return { reason: 'admin_successor', row };
+      const operation = participation.reconcileAdmin(row, member?.roles.includes(row.role_id) ?? false);
+      return { ...operation, row };
+    },
+  };
+}
+
+export function interventionAudit(request, source, operation, status) {
+  const { team, occupied, cooldown } = operation;
+  const result = operation.result ?? (operation.reason ? 'denied' : 'info');
+  const event = {
+    guildId: request.guild, actorUserId: request.actor, targetUserId: request.user, teamId: team?.id ?? operation.teamId,
+    ...source, result, origin: source.origin ?? 'button',
+    metadata: { kind: request.kind, motive: request.motive, name: team?.name, capacity: team?.capacity,
+      occupied, reason: operation.reason, successor: operation.successor, cooldownEnd: cooldown?.expires_at,
+      operationId: operation.operationId, status },
+  };
+  const action = status === 'cancelled' ? status : result === 'success' ? request.kind : result;
+  return [
+    { ...event, action: `team.admin.${action}` },
+    ...(status === 'recovered' ? [{ ...event, action: 'team.admin.recovered' }] : []),
+    ...(result === 'success' && operation.successor ? [{ ...event, action: 'team.admin.leadership' }] : []),
+  ];
+}

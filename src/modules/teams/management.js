@@ -25,7 +25,7 @@ export function createTeamManagement(db, config) {
   const rename = createTeamRename(db, config);
   const find = db.prepare("SELECT * FROM teams WHERE guild_id = ? AND leader_id = ? AND state = 'active'");
   const findMember = db.prepare('SELECT joined_at FROM team_members WHERE guild_id = ? AND team_id = ? AND user_id = ?');
-  const operations = db.prepare('SELECT kind, invite_id FROM team_participation_operations WHERE guild_id = ? AND team_id = ?');
+  const operations = db.prepare('SELECT kind, invite_id, admin_motive FROM team_participation_operations WHERE guild_id = ? AND team_id = ?');
   const findRoles = db.prepare('SELECT role_id FROM team_recruitment_roles WHERE team_id = ?');
   const edit = db.prepare(`UPDATE teams SET name = ?, normalized_name = ?, description = ?, recruitment = ?,
     management_version = management_version + 1, updated_at = ? WHERE id = ?`);
@@ -95,7 +95,7 @@ export function createTeamManagement(db, config) {
         const renamed = draft.name !== team.name;
         const pending = operations.all(guildId, team.id);
         if ((renamed && pending.length) || (draft.recruitment === 'closed' &&
-            pending.some(({ kind, invite_id }) => kind === 'join' && !invite_id))) return { reason: 'incompatible_operation' };
+            pending.some(({ kind, invite_id, admin_motive }) => kind === 'join' && !invite_id && !admin_motive))) return { reason: 'incompatible_operation' };
         if (renamed) {
           if (rename.conflict(team, draft.normalizedName)) return { reason: 'duplicate_name' };
           if (!rename.reserve(team, draft, source)) return { reason: 'execution_failed' };

@@ -2,6 +2,11 @@ import { ApplicationCommandOptionType, MessageFlags } from 'discord.js';
 import { TeamPanelError } from '../../modules/teams/panel.js';
 import { logger } from '../../services/logger.js';
 
+const { Subcommand, String: Text, User } = ApplicationCommandOptionType;
+const teamOption = { type: Text, name: 'equipe', description: 'Equipe a gerenciar.', required: true, autocomplete: true };
+const memberOption = { type: User, name: 'membro', description: 'Integrante afetado.', required: true };
+const motiveOption = { type: Text, name: 'motivo', description: 'Motivo da intervenção.', required: true, max_length: 250 };
+
 export const admin = {
   name: 'admin',
   description: 'Comandos administrativos da GADGET.',
@@ -28,11 +33,29 @@ export const admin = {
         { type: ApplicationCommandOptionType.String, name: 'equipe', description: 'Equipe a excluir.', required: true, autocomplete: true },
         { type: ApplicationCommandOptionType.String, name: 'motivo', description: 'Motivo da exclusão.', required: true, max_length: 250 },
       ],
+    }, {
+      type: Subcommand, name: 'adicionar',
+      description: 'Adiciona um integrante ignorando restrições de ingresso.',
+      options: [teamOption, memberOption, motiveOption],
+    }, {
+      type: Subcommand, name: 'remover',
+      description: 'Remove administrativamente um integrante.',
+      options: [teamOption, memberOption, motiveOption,
+        { type: User, name: 'novo-lider', description: 'Sucessor obrigatório ao remover o líder com outros integrantes.' }],
+    }],
+  }, {
+    type: ApplicationCommandOptionType.SubcommandGroup, name: 'membro', description: 'Gerencia restrições de membros.',
+    options: [{
+      type: Subcommand, name: 'resetar-cooldown',
+      description: 'Remove a restrição de entrada de 24 horas.',
+      options: [memberOption, motiveOption],
     }],
   }],
 
-  async execute(interaction, _commands, { teamPanel, teamDeletion }) {
-    if (interaction.options?.getSubcommandGroup(false) === 'equipe') return teamDeletion.command(interaction, 'admin');
+  async execute(interaction, _commands, { teamPanel, teamDeletion, teamInterventions }) {
+    const group = interaction.options?.getSubcommandGroup(false);
+    if (group === 'equipe' && interaction.options.getSubcommand() === 'excluir') return teamDeletion.command(interaction, 'admin');
+    if (group === 'equipe' || group === 'membro') return teamInterventions.command(interaction);
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     let publication;

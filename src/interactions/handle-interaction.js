@@ -11,6 +11,7 @@ import { isPrivateTeamMessage } from './team-participation.js';
 import { invitePrefix } from '../modules/teams/invites.js';
 import { handleInviteButton, myTeamOrInvites } from './team-invites.js';
 import { managementPrefix } from '../modules/teams/management.js';
+import { adminInterventionPrefix, interventionKinds } from '../modules/teams/admin-interventions.js';
 import { deletionPrefix } from '../modules/teams/deletion-rules.js';
 
 async function navigateTeams(interaction, teamQueries, recordAudit) {
@@ -51,13 +52,13 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
 
   if (interaction.isAutocomplete?.()) {
     const command = commands.find(({ name }) => name === 'admin');
+    const subcommand = interaction.options.getSubcommand(false);
     if (interaction.commandName === 'admin' && command && interaction.options.getSubcommandGroup(false) === 'equipe' &&
-        interaction.options.getSubcommand(false) === 'excluir' &&
         canUseCommand(command, interaction, context.adminUserIds, context.teamInvites)) {
-      await context.teamDeletion.autocomplete(interaction);
-    } else {
-      await interaction.respond([]);
+      if (subcommand === 'excluir') return context.teamDeletion.autocomplete(interaction);
+      if (['adicionar', 'remover'].includes(subcommand)) return context.teamInterventions.autocomplete(interaction);
     }
+    await interaction.respond([]);
     return;
   }
 
@@ -72,6 +73,10 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
   let commandPath;
   let button;
   if (isButton) {
+    if (interaction.customId.startsWith(adminInterventionPrefix)) {
+      await context.teamInterventions.respond(interaction);
+      return;
+    }
     if (interaction.customId.startsWith(deletionPrefix)) {
       await context.teamDeletion.respond(interaction);
       return;
@@ -156,14 +161,17 @@ export async function handleInteraction(interaction, guildId, commands, recordAu
     }
   }
 
+  const adminKind = result === 'denied' && command?.name === 'admin'
+    ? interventionKinds[commandPath.split(' ').at(-1)] : undefined;
   await recordAudit?.({
     guildId: interaction.guildId,
     interactionId: interaction.id,
     actorUserId: interaction.user?.id,
     channelId: interaction.channelId,
-    action: isButton ? 'team_panel.button' : 'command.execute',
+    action: adminKind ? 'team.admin.denied' : isButton ? 'team_panel.button' : 'command.execute',
     origin: isButton ? 'button' : 'slash_command',
     result,
-    metadata: isButton ? { buttonId: interaction.customId } : { command: commandPath, outcome },
+    metadata: adminKind ? { kind: adminKind, reason: 'admin_denied' } :
+      isButton ? { buttonId: interaction.customId } : { command: commandPath, outcome },
   });
 }
